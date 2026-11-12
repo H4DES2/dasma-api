@@ -179,6 +179,35 @@ $severity_payload   = $_POST['severity'] ?? 'Minor';
 $allowed_severities = ['Critical', 'Major', 'Minor'];
 $severity = in_array($severity_payload, $allowed_severities) ? $severity_payload : 'Minor';
 
+// 4b. Triage: when the app sent its answers, the server works out the severity itself.
+// Old app versions (no incident_id / triage_option_ids) keep the severity they sent.
+$triage_result      = null;
+$triage_desc_raised = false;
+$incident_id_in     = (isset($_POST['incident_id']) && is_numeric($_POST['incident_id'])) ? (int)$_POST['incident_id'] : 0;
+if ($incident_id_in > 0 || array_key_exists('triage_option_ids', $_POST)) {
+    try {
+        require_once __DIR__ . '/triage_severity.php';
+        $opt_ids = json_decode((string)($_POST['triage_option_ids'] ?? '[]'), true);
+        if (!is_array($opt_ids)) $opt_ids = [];
+
+        // The incident_type text is what gets stored, so it decides; the id is only a fallback.
+        $triage_incident_id = triageResolveIncidentId($conn, $incident_type);
+        if ($triage_incident_id <= 0) $triage_incident_id = $incident_id_in;
+
+        if ($triage_incident_id > 0) {
+            $triage_result = triageComputeSeverity($conn, $triage_incident_id, $opt_ids);
+            if ($triage_result) {
+                $final_level        = triageApplyDescription($triage_result['level'], $description);
+                $triage_desc_raised = $final_level > $triage_result['level'];
+                $severity           = triageLevelName($final_level);
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('[triage] ' . $e->getMessage());
+        $triage_result = null; // fall back to the severity the app sent
+    }
+}
+
 $status        = 'active';
 $admin_remarks = null;
 $is_verified   = 0;
@@ -315,6 +344,41 @@ try {
         $stmt_log->close();
     }
 
+    // Triage details: keep the answers with the report and show them to dispatchers in the log
+    if ($triage_result) {
+        try {
+            $snapshot = json_encode([
+                'severity'           => $severity,
+                'triage_severity'    => $triage_result['severity'],
+                'description_raised' => $triage_desc_raised,
+                'answers'            => $triage_result['answers'],
+                'unanswered'         => $triage_result['unanswered'],
+            ], JSON_UNESCAPED_UNICODE);
+            $stmt_t = $conn->prepare("UPDATE incidents SET triage_answers = ? WHERE id = ?");
+            $stmt_t->bind_param("si", $snapshot, $new_incident_id);
+            $stmt_t->execute();
+            $stmt_t->close();
+        } catch (Throwable $te) {
+            error_log('[triage] could not store answers: ' . $te->getMessage());
+        }
+
+        try {
+            $pairs = [];
+            foreach ($triage_result['answers'] as $a) {
+                $pairs[] = $a['question'] . ' > ' . $a['answer'];
+            }
+            $triage_log = "TRIAGE: {$severity}";
+            if ($pairs) $triage_log .= ' | ' . implode(' | ', $pairs);
+            if ($triage_result['unanswered'] > 0) $triage_log .= ' | Not answered: ' . $triage_result['unanswered'];
+            $stmt_tl = $conn->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
+            $stmt_tl->bind_param("iis", $new_incident_id, $user_id_int, $triage_log);
+            $stmt_tl->execute();
+            $stmt_tl->close();
+        } catch (Throwable $te) {
+            error_log('[triage] could not write triage log: ' . $te->getMessage());
+        }
+    }
+
     // Record valid submission for both User and IP tiers
     $stmt_track = $conn->prepare("INSERT INTO api_rate_limits (identifier, identifier_type, endpoint) VALUES (?, 'user', ?), (?, 'ip', ?)");
     if ($stmt_track) {
@@ -328,6 +392,7 @@ try {
         "success" => true,
         "message" => "SOS Transmitted successfully!",
         "incident_id" => $new_incident_id,
+        "severity" => $severity,
         "resolved_barangay" => $barangay
     ]);
 
