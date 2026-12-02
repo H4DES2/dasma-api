@@ -42,21 +42,21 @@ foreach ($possible_paths as $path) {
 // ==========================================
 // --- CONFIGURATION CONSTANTS ---
 // ==========================================
-define('DB_HOST',    $_ENV['DB_HOST']   ?? 'localhost');
-define('DB_PORT',    (int)($_ENV['DB_PORT'] ?? 3306));
-define('DB_USER',    $_ENV['DB_USER']   ?? 'root');
-define('DB_PASS',    $_ENV['DB_PASS']   ?? '');
-define('DB_NAME',    $_ENV['DB_NAME']   ?? 'alert');
+define('DB_HOST',    getenv('DB_HOST')    ?: ($_ENV['DB_HOST']    ?? 'localhost'));
+define('DB_PORT',    (int)(getenv('DB_PORT') ?: ($_ENV['DB_PORT'] ?? 5432)));
+define('DB_USER',    getenv('DB_USER')    ?: ($_ENV['DB_USER']    ?? 'postgres'));
+define('DB_PASS',    getenv('DB_PASS')    ?: ($_ENV['DB_PASS']    ?? ''));
+define('DB_NAME',    getenv('DB_NAME')    ?: ($_ENV['DB_NAME']    ?? 'defaultdb'));
 
 // 🚀 FIXED: Port 465 connects over SSL, bypassing Render 587 port blocks
-define('SMTP_HOST',  $_ENV['SMTP_HOST'] ?? 'smtp.gmail.com');
-define('SMTP_PORT',  (int)($_ENV['SMTP_PORT'] ?? 465));
-define('SMTP_USER',  $_ENV['SMTP_USER'] ?? '');
-define('SMTP_PASS',  $_ENV['SMTP_PASS'] ?? '');
-define('FROM_EMAIL', $_ENV['FROM_EMAIL'] ?? SMTP_USER);
-define('FROM_NAME',  $_ENV['FROM_NAME']  ?? 'Dasma Alert');
+define('SMTP_HOST',  getenv('SMTP_HOST')  ?: ($_ENV['SMTP_HOST']  ?? 'smtp.gmail.com'));
+define('SMTP_PORT',  (int)(getenv('SMTP_PORT') ?: ($_ENV['SMTP_PORT'] ?? 465)));
+define('SMTP_USER',  getenv('SMTP_USER')  ?: ($_ENV['SMTP_USER']  ?? ''));
+define('SMTP_PASS',  getenv('SMTP_PASS')  ?: ($_ENV['SMTP_PASS']  ?? ''));
+define('FROM_EMAIL', getenv('FROM_EMAIL') ?: ($_ENV['FROM_EMAIL'] ?? SMTP_USER));
+define('FROM_NAME',  getenv('FROM_NAME')  ?: ($_ENV['FROM_NAME']  ?? 'Dasma Alert'));
 
-define('BASE_URL',   $_ENV['BASE_URL']  ?? 'http://localhost/dasma_api');
+define('BASE_URL',   getenv('BASE_URL')   ?: ($_ENV['BASE_URL']   ?? 'http://localhost/dasma_api'));
 define('TOKEN_EXPIRY', 3600);
 define('REMEMBER_ME_DURATION', 2592000);
 
@@ -64,39 +64,35 @@ define('ADMIN_ROLE',  'admin');
 define('CLIENT_ROLE', 'client');
 
 // ==========================================
-// --- DATABASE CONNECTION (SSL & CLOUD READY) ---
+// --- DATABASE CONNECTION (PostgreSQL / PDO) ---
 // ==========================================
-$conn = mysqli_init();
-
-$conn->options(MYSQLI_OPT_CONNECT_TIMEOUT, 10);
-
-if (DB_PORT !== 3306) {
-    // Cloud database with SSL (Aiven, Render, TiDB)
-    $conn->options(MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, false);
-    $conn->ssl_set(NULL, NULL, NULL, NULL, NULL);
-    $ssl_flag = defined('MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT') 
-        ? MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT 
-        : MYSQLI_CLIENT_SSL;
-    $connected = @$conn->real_connect(DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT, NULL, $ssl_flag);
-} else {
-    // Local fallback (Standard MySQL / XAMPP)
-    $connected = @$conn->real_connect(DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT);
-}
-
-if (!$connected) {
-    $err = mysqli_connect_error();
+$sslMode = (DB_HOST === 'localhost' || DB_HOST === '127.0.0.1') ? 'prefer' : 'require';
+try {
+    $pdo = new PDO(
+        "pgsql:host=" . DB_HOST . ";port=" . DB_PORT . ";dbname=" . DB_NAME . ";sslmode=" . $sslMode,
+        DB_USER,
+        DB_PASS,
+        [
+            PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_TIMEOUT            => 10,
+        ]
+    );
+} catch (PDOException $e) {
+    $err = $e->getMessage();
     error_log("Database connection failed: " . $err);
     header("Access-Control-Allow-Origin: *");
     header("Content-Type: application/json; charset=UTF-8");
     http_response_code(500);
     die(json_encode([
-        "status" => "error",
+        "status"  => "error",
         "success" => false,
         "message" => "Database connection unavailable: " . $err
     ]));
 }
 
-$conn->set_charset("utf8mb4");
+date_default_timezone_set('Asia/Manila');
+$pdo->exec("SET TIME ZONE 'Asia/Manila'");
 
 // ==========================================
 // --- HELPERS ---

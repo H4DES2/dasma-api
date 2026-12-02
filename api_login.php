@@ -12,7 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once 'config.php';
 require_once 'auth.php';
 
-$auth = new Auth($conn);
+$auth = new Auth($pdo);
 
 // Read JSON payload from Flutter
 $data = json_decode(file_get_contents("php://input"), true);

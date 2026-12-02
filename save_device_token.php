@@ -23,19 +23,28 @@ if ($user_id <= 0 || $token === '' || strlen($token) > 500) {
     exit();
 }
 
-$stmt = $conn->prepare("
-    INSERT INTO user_device_tokens (user_id, device_token, platform)
-    VALUES (?, ?, ?) AS new
-    ON DUPLICATE KEY UPDATE user_id = new.user_id, platform = new.platform, updated_at = NOW()
-");
-$stmt->bind_param("iss", $user_id, $token, $platform);
+try {
+    $chk = $pdo->prepare("SELECT id FROM user_device_tokens WHERE device_token = ? LIMIT 1");
+    $chk->execute([$token]);
+    $existing = $chk->fetch();
 
-if ($stmt->execute()) {
+    if ($existing) {
+        $stmt = $pdo->prepare("
+            UPDATE user_device_tokens
+            SET user_id = ?, platform = ?, updated_at = NOW()
+            WHERE id = ?
+        ");
+        $stmt->execute([$user_id, $platform, (int)$existing['id']]);
+    } else {
+        $stmt = $pdo->prepare("
+            INSERT INTO user_device_tokens (user_id, device_token, platform, updated_at)
+            VALUES (?, ?, ?, NOW())
+        ");
+        $stmt->execute([$user_id, $token, $platform]);
+    }
+
     echo json_encode(["success" => true, "message" => "Device token registered."]);
-} else {
-    error_log('save_device_token: ' . $conn->error);
+} catch (PDOException $e) {
+    error_log('save_device_token: ' . $e->getMessage());
     echo json_encode(["success" => false, "message" => "Failed to save token."]);
 }
-
-$stmt->close();
-$conn->close();

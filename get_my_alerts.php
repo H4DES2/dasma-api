@@ -20,21 +20,13 @@ if ($raw_id === null) {
 
 $user_id = (int)$raw_id;
 
-$sql = "SELECT * FROM incidents WHERE reported_by = ? OR client_id = ? ORDER BY created_at DESC";
-$stmt = $conn->prepare($sql);
+try {
+    $sql = "SELECT * FROM incidents WHERE reported_by = ? OR client_id = ? ORDER BY created_at DESC";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$user_id, $user_id]);
 
-if (!$stmt) {
-    echo json_encode(["success" => false, "data" => [], "sql_error" => $conn->error]);
-    exit();
-}
-
-$stmt->bind_param("ii", $user_id, $user_id);
-$stmt->execute();
-$result = $stmt->get_result();
-
-$alerts = [];
-if ($result) {
-    while ($row = $result->fetch_assoc()) {
+    $alerts = [];
+    while ($row = $stmt->fetch()) {
         if (!empty($row['created_at'])) {
             $row['created_at'] = date("M d, Y - h:i A", strtotime($row['created_at']));
         }
@@ -45,10 +37,9 @@ if ($result) {
         }
         $alerts[] = $row;
     }
+
+    echo json_encode(["success" => true, "data" => $alerts]);
+} catch (PDOException $e) {
+    echo json_encode(["success" => false, "data" => [], "sql_error" => $e->getMessage()]);
 }
-
-echo json_encode(["success" => true, "data" => $alerts]);
-
-$stmt->close();
-$conn->close();
 ?>

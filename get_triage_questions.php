@@ -20,13 +20,13 @@ require_once 'config.php';
 
 try {
     $questions = [];   // id => question (already in display order)
-    $res = $conn->query(
+    $res = $pdo->query(
         "SELECT id, question_text, unsure_level
            FROM triage_questions
           WHERE status = 'active'
           ORDER BY sort_order, id"
     );
-    while ($r = $res->fetch_assoc()) {
+    while ($r = $res->fetch()) {
         $questions[(int)$r['id']] = [
             'id'           => (int)$r['id'],
             'text'         => $r['question_text'],
@@ -35,8 +35,8 @@ try {
         ];
     }
 
-    $res = $conn->query("SELECT id, question_id, label, level FROM triage_options ORDER BY question_id, sort_order, id");
-    while ($r = $res->fetch_assoc()) {
+    $res = $pdo->query("SELECT id, question_id, label, level FROM triage_options ORDER BY question_id, sort_order, id");
+    while ($r = $res->fetch()) {
         $qid = (int)$r['question_id'];
         if (isset($questions[$qid])) {
             $questions[$qid]['options'][] = [
@@ -55,8 +55,8 @@ try {
     $global = [];
     $byType = [];
     $byInc  = [];
-    $res = $conn->query("SELECT question_id, type_id, incident_id FROM triage_question_links");
-    while ($r = $res->fetch_assoc()) {
+    $res = $pdo->query("SELECT question_id, type_id, incident_id FROM triage_question_links");
+    while ($r = $res->fetch()) {
         $qid = (int)$r['question_id'];
         if (!isset($questions[$qid])) continue;
         if ($r['incident_id'] !== null)   $byInc[(int)$r['incident_id']][$qid] = true;
@@ -65,8 +65,8 @@ try {
     }
 
     $map = [];
-    $res = $conn->query("SELECT id, type_id FROM emergency_incidents WHERE status = 'active'");
-    while ($r = $res->fetch_assoc()) {
+    $res = $pdo->query("SELECT id, type_id FROM emergency_incidents WHERE status = 'active'");
+    while ($r = $res->fetch()) {
         $iid = (int)$r['id'];
         $tid = (int)$r['type_id'];
         $ids = $global + ($byType[$tid] ?? []) + ($byInc[$iid] ?? []);
@@ -85,4 +85,3 @@ try {
     http_response_code(200);
     echo json_encode(['success' => false, 'message' => 'Triage questions unavailable.']);
 }
-$conn->close();

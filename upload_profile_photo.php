@@ -56,31 +56,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($http_code === 200 && !empty($json_res['secure_url'])) {
         $cloud_url = $json_res['secure_url'];
 
-        $stmt_check = $conn->prepare("SELECT id FROM user_profiles WHERE user_id = ?");
-        $stmt_check->bind_param("i", $userId);
-        $stmt_check->execute();
-        $exists = ($stmt_check->get_result()->num_rows > 0);
-        $stmt_check->close();
+        try {
+            $stmt_check = $pdo->prepare("SELECT id FROM user_profiles WHERE user_id = ?");
+            $stmt_check->execute([$userId]);
+            $exists = (bool)$stmt_check->fetch();
 
-        if ($exists) {
-            $stmt = $conn->prepare("UPDATE user_profiles SET profile_photo = ? WHERE user_id = ?");
-            $stmt->bind_param("si", $cloud_url, $userId);
-        } else {
-            $stmt = $conn->prepare("INSERT INTO user_profiles (user_id, profile_photo, theme, font_size) VALUES (?, ?, 'dark', '16px')");
-            $stmt->bind_param("is", $userId, $cloud_url);
-        }
+            if ($exists) {
+                $stmt = $pdo->prepare("UPDATE user_profiles SET profile_photo = ? WHERE user_id = ?");
+                $stmt->execute([$cloud_url, $userId]);
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO user_profiles (user_id, profile_photo, theme, font_size) VALUES (?, ?, 'dark', '16px')");
+                $stmt->execute([$userId, $cloud_url]);
+            }
 
-        if ($stmt && $stmt->execute()) {
             echo json_encode([
                 "success" => true,
                 "profile_photo" => $cloud_url
             ]);
-        } else {
-            echo json_encode(["success" => false, "message" => "Database save failed: " . $conn->error]);
+        } catch (PDOException $e) {
+            echo json_encode(["success" => false, "message" => "Database save failed: " . $e->getMessage()]);
         }
-        if ($stmt) $stmt->close();
     } else {
         echo json_encode(["success" => false, "message" => "Cloudinary rejected upload: " . ($response ?: "HTTP $http_code")]);
     }
 }
-$conn->close();

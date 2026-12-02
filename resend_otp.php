@@ -38,27 +38,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit();
     }
 
-    $stmt = $conn->prepare("SELECT id, first_name, status FROM users WHERE email = ? LIMIT 1");
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
-    $user = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    try {
+        $stmt = $pdo->prepare("SELECT id, first_name, status FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1");
+        $stmt->execute([$email]);
+        $user = $stmt->fetch();
 
-    if (!$user) {
-        echo json_encode(["status" => "error", "message" => "Account not found."]);
+        if (!$user) {
+            echo json_encode(["status" => "error", "message" => "Account not found."]);
+            exit();
+        }
+
+        if ($user['status'] === 'Active') {
+            echo json_encode(["status" => "error", "message" => "Account is already verified. Please sign in."]);
+            exit();
+        }
+
+        $new_otp = (string)rand(100000, 999999);
+        $up_stmt = $pdo->prepare("UPDATE users SET otp_code = ? WHERE id = ?");
+        $up_stmt->execute([$new_otp, $user['id']]);
+    } catch (\PDOException $e) {
+        echo json_encode(["status" => "error", "message" => "Database error: " . $e->getMessage()]);
         exit();
     }
-
-    if ($user['status'] === 'Active') {
-        echo json_encode(["status" => "error", "message" => "Account is already verified. Please sign in."]);
-        exit();
-    }
-
-    $new_otp = (string)rand(100000, 999999);
-    $up_stmt = $conn->prepare("UPDATE users SET otp_code = ? WHERE id = ?");
-    $up_stmt->bind_param("si", $new_otp, $user['id']);
-    $up_stmt->execute();
-    $up_stmt->close();
 
     if (class_exists('PHPMailer\PHPMailer\PHPMailer')) {
         $mail = new PHPMailer(true);
@@ -91,5 +92,3 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 } else {
     echo json_encode(["status" => "error", "message" => "Invalid request method."]);
 }
-
-$conn->close();

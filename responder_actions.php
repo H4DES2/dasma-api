@@ -25,12 +25,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
-        $team_stmt = $conn->prepare("SELECT department FROM users WHERE id = ?");
-        $team_stmt->bind_param("i", $user_id);
-        $team_stmt->execute();
-        $team_data = $team_stmt->get_result()->fetch_assoc();
+        $team_stmt = $pdo->prepare("SELECT department FROM users WHERE id = ?");
+        $team_stmt->execute([$user_id]);
+        $team_data = $team_stmt->fetch();
         $team_name = $team_data['department'] ?? 'Responder';
-        $team_stmt->close();
 
         // TAB 1: SUBMIT NEW INCIDENT
         if ($action === 'submit_new_report') {
@@ -41,29 +39,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $remarks = $_POST['remarks'] ?? '';
             $backup  = isset($_POST['request_backup']) ? (int)$_POST['request_backup'] : 0;
 
-            $stmt = $conn->prepare("INSERT INTO incidents (reported_by, incident_type, severity, latitude, longitude, status, backup_requested, barangay, assigned_to) VALUES (?, ?, ?, ?, ?, 'on-scene', ?, 'Coordinates Logged', ?)");
-            $stmt->bind_param("issddis", $user_id, $type, $sev, $lat, $lng, $backup, $team_name);
-            
-            if ($stmt->execute()) {
-                $new_id = $stmt->insert_id;
-                $stmt->close();
+            $stmt = $pdo->prepare("INSERT INTO incidents (reported_by, incident_type, severity, latitude, longitude, status, backup_requested, barangay, assigned_to) VALUES (?, ?, ?, ?, ?, 'on-scene', ?, 'Coordinates Logged', ?) RETURNING id");
+            $stmt->execute([$user_id, $type, $sev, $lat, $lng, $backup, $team_name]);
+            $new_id = (int)$stmt->fetchColumn();
 
-                $stmt_team = $conn->prepare("UPDATE response_teams SET current_incident_id = ?, status = 'on-scene' WHERE team_name = ?");
-                $stmt_team->bind_param("is", $new_id, $team_name);
-                $stmt_team->execute();
-                $stmt_team->close();
+            $stmt_team = $pdo->prepare("UPDATE response_teams SET current_incident_id = ?, status = 'on-scene' WHERE team_name = ?");
+            $stmt_team->execute([$new_id, $team_name]);
 
-                $log = $backup === 1 ? "🚨 URGENT BACKUP REQUESTED by [$team_name]. Remarks: $remarks" : "Field Report by Unit [$team_name]: $remarks";
-                $stmt2 = $conn->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
-                $stmt2->bind_param("iis", $new_id, $user_id, $log);
-                $stmt2->execute();
-                $stmt2->close();
+            $log = $backup === 1 ? "🚨 URGENT BACKUP REQUESTED by [$team_name]. Remarks: $remarks" : "Field Report by Unit [$team_name]: $remarks";
+            $stmt2 = $pdo->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
+            $stmt2->execute([$new_id, $user_id, $log]);
 
-                echo json_encode(['success' => true]);
-            } else {
-                echo json_encode(['success' => false, 'message' => $conn->error]);
-            }
-            $conn->close();
+            echo json_encode(['success' => true]);
             exit();
         }
 
@@ -88,41 +75,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($target_status === 'archived') {
-                $stmt_inc = $conn->prepare("UPDATE incidents SET status = 'archived' WHERE id = ?");
-                $stmt_inc->bind_param("i", $incident_id);
-                $stmt_inc->execute();
-                $stmt_inc->close();
+                $stmt_inc = $pdo->prepare("UPDATE incidents SET status = 'archived' WHERE id = ?");
+                $stmt_inc->execute([$incident_id]);
 
-                $stmt_t = $conn->prepare("UPDATE response_teams SET status = 'available', current_incident_id = NULL WHERE current_incident_id = ?");
-                $stmt_t->bind_param("i", $incident_id);
-                $stmt_t->execute();
-                $stmt_t->close();
+                $stmt_t = $pdo->prepare("UPDATE response_teams SET status = 'available', current_incident_id = NULL WHERE current_incident_id = ?");
+                $stmt_t->execute([$incident_id]);
 
                 $log_msg = "Unit [$team_name] RESOLVED the incident. Remarks: $remarks";
             } else {
-                $stmt_inc = $conn->prepare("UPDATE incidents SET status = ? WHERE id = ?");
-                $stmt_inc->bind_param("si", $target_status, $incident_id);
-                $stmt_inc->execute();
-                $stmt_inc->close();
+                $stmt_inc = $pdo->prepare("UPDATE incidents SET status = ? WHERE id = ?");
+                $stmt_inc->execute([$target_status, $incident_id]);
 
-                $stmt_t = $conn->prepare("UPDATE response_teams SET status = ? WHERE current_incident_id = ? AND team_name = ?");
-                $stmt_t->bind_param("sis", $target_status, $incident_id, $team_name);
-                $stmt_t->execute();
-                $stmt_t->close();
+                $stmt_t = $pdo->prepare("UPDATE response_teams SET status = ? WHERE current_incident_id = ? AND team_name = ?");
+                $stmt_t->execute([$target_status, $incident_id, $team_name]);
 
                 $log_msg = "Unit [$team_name] status updated to $log_action_text. Remarks: $remarks";
             }
 
-            $stmt_log = $conn->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
-            $stmt_log->bind_param("iis", $incident_id, $user_id, $log_msg);
-            
-            if ($stmt_log->execute()) {
-                echo json_encode(['success' => true]);
-            } else {
-                echo json_encode(['success' => false, 'message' => $conn->error]);
-            }
-            $stmt_log->close();
-            $conn->close();
+            $stmt_log = $pdo->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
+            $stmt_log->execute([$incident_id, $user_id, $log_msg]);
+
+            echo json_encode(['success' => true]);
             exit();
         }
 
@@ -137,56 +110,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit();
             }
 
-            $stmt_brgy = $conn->prepare("SELECT barangay FROM incidents WHERE id = ?");
-            $stmt_brgy->bind_param("i", $incident_id);
-            $stmt_brgy->execute();
-            $brgy_res = $stmt_brgy->get_result()->fetch_assoc();
+            $stmt_brgy = $pdo->prepare("SELECT barangay FROM incidents WHERE id = ?");
+            $stmt_brgy->execute([$incident_id]);
+            $brgy_res = $stmt_brgy->fetch();
             $incident_brgy = $brgy_res['barangay'] ?? 'Unknown';
-            $stmt_brgy->close();
 
-            $stmt1 = $conn->prepare("
+            $stmt1 = $pdo->prepare("
                 UPDATE incidents 
                 SET backup_requested = 1,
                     backup_target = 'barangay',
                     backup_status = 'pending_barangay'
                 WHERE id = ?
             ");
-
-            if (!$stmt1) {
-                echo json_encode(['success' => false, 'message' => 'DB Prepare Error: ' . $conn->error]);
-                exit();
-            }
-
-            $stmt1->bind_param("i", $incident_id);
-            if (!$stmt1->execute()) {
-                echo json_encode(['success' => false, 'message' => 'DB Execute Error: ' . $stmt1->error]);
-                $stmt1->close();
-                exit();
-            }
-            $stmt1->close();
+            $stmt1->execute([$incident_id]);
 
             $log_message = "🚨 BACKUP REQUEST (To Barangay Admin - {$incident_brgy}): Unit [$team_name] requested $backup_count of $backup_type. Situation: $situation";
-            $stmt2 = $conn->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
-            if ($stmt2) {
-                $stmt2->bind_param("iis", $incident_id, $user_id, $log_message);
-                $stmt2->execute();
-                $stmt2->close();
-            }
+            $stmt2 = $pdo->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
+            $stmt2->execute([$incident_id, $user_id, $log_message]);
 
             echo json_encode([
                 'success' => true,
                 'message' => "Backup request routed to Barangay {$incident_brgy} Admin."
             ]);
-            $conn->close();
             exit();
         }
 
         echo json_encode(['success' => false, 'message' => 'Unknown action']);
 
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Database Error: ' . $e->getMessage()]);
     } catch (Throwable $e) {
         echo json_encode(['success' => false, 'message' => 'Server Error: ' . $e->getMessage()]);
     }
 }
-
-$conn->close();
 ?>

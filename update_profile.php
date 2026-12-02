@@ -28,20 +28,23 @@ if (!$user_id) {
     exit();
 }
 
-function getExistingProfile(mysqli $conn, int $user_id): array {
-    $stmt = $conn->prepare("
+function getExistingProfile(PDO $pdo, int $user_id): array {
+    $stmt = $pdo->prepare("
         SELECT up.theme, up.font_size, up.phone_number, up.profile_photo
         FROM users u
         LEFT JOIN user_profiles up ON u.id = up.user_id
         WHERE u.id = ? 
         LIMIT 1
     ");
-    if (!$stmt) return [];
-    $stmt->bind_param("i", $user_id);
-    $stmt->execute();
-    $res = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $stmt->execute([$user_id]);
+    $res = $stmt->fetch();
     return $res ?: [];
+}
+
+function profileRowExists(PDO $pdo, int $user_id): bool {
+    $stmt = $pdo->prepare("SELECT id FROM user_profiles WHERE user_id = ? LIMIT 1");
+    $stmt->execute([$user_id]);
+    return (bool)$stmt->fetch();
 }
 
 // 1. Manage Personal Info (Phone & Password)
@@ -50,51 +53,49 @@ if (isset($_POST['action']) && $_POST['action'] === 'update_personal_info') {
     $current_pwd = $_POST['current_password'] ?? '';
     $new_pwd     = $_POST['new_password'] ?? '';
 
-    if ($phone !== null) {
-        $existing = getExistingProfile($conn, $user_id);
-        $stmt_phone = $conn->prepare("
-            INSERT INTO user_profiles (user_id, phone_number, theme, font_size, profile_photo) 
-            VALUES (?, ?, 'light', '16px', ?)
-            ON DUPLICATE KEY UPDATE phone_number = VALUES(phone_number)
-        ");
-        $existing_photo = $existing['profile_photo'] ?? null;
-        $stmt_phone->bind_param("iss", $user_id, $phone, $existing_photo);
-        $stmt_phone->execute();
-        $stmt_phone->close();
-    }
-
-    if (!empty($new_pwd)) {
-        if (empty($current_pwd)) {
-            echo json_encode(["success" => false, "message" => "Current password is required to set a new password."]);
-            $conn->close();
-            exit();
+    try {
+        if ($phone !== null) {
+            if (profileRowExists($pdo, $user_id)) {
+                $stmt_phone = $pdo->prepare("UPDATE user_profiles SET phone_number = ? WHERE user_id = ?");
+                $stmt_phone->execute([$phone, $user_id]);
+            } else {
+                $existing = getExistingProfile($pdo, $user_id);
+                $existing_photo = $existing['profile_photo'] ?? null;
+                $stmt_phone = $pdo->prepare("
+                    INSERT INTO user_profiles (user_id, phone_number, theme, font_size, profile_photo) 
+                    VALUES (?, ?, 'light', '16px', ?)
+                ");
+                $stmt_phone->execute([$user_id, $phone, $existing_photo]);
+            }
         }
 
-        $stmt_pwd = $conn->prepare("SELECT password FROM users WHERE id = ?");
-        $stmt_pwd->bind_param("i", $user_id);
-        $stmt_pwd->execute();
-        $user = $stmt_pwd->get_result()->fetch_assoc();
-        $stmt_pwd->close();
+        if (!empty($new_pwd)) {
+            if (empty($current_pwd)) {
+                echo json_encode(["success" => false, "message" => "Current password is required to set a new password."]);
+                exit();
+            }
 
-        if ($user && password_verify($current_pwd, $user['password'])) {
-            $hashed_pwd = password_hash($new_pwd, PASSWORD_DEFAULT);
-            $stmt_upd = $conn->prepare("UPDATE users SET password = ? WHERE id = ?");
-            $stmt_upd->bind_param("si", $hashed_pwd, $user_id);
-            $stmt_upd->execute();
-            $stmt_upd->close();
-            
-            echo json_encode(["success" => true, "message" => "Profile & password updated successfully!"]);
-            $conn->close();
-            exit();
-        } else {
-            echo json_encode(["success" => false, "message" => "Incorrect current password!"]);
-            $conn->close();
-            exit();
+            $stmt_pwd = $pdo->prepare("SELECT password FROM users WHERE id = ?");
+            $stmt_pwd->execute([$user_id]);
+            $user = $stmt_pwd->fetch();
+
+            if ($user && password_verify($current_pwd, $user['password'])) {
+                $hashed_pwd = password_hash($new_pwd, PASSWORD_DEFAULT);
+                $stmt_upd = $pdo->prepare("UPDATE users SET password = ? WHERE id = ?");
+                $stmt_upd->execute([$hashed_pwd, $user_id]);
+                
+                echo json_encode(["success" => true, "message" => "Profile & password updated successfully!"]);
+                exit();
+            } else {
+                echo json_encode(["success" => false, "message" => "Incorrect current password!"]);
+                exit();
+            }
         }
-    }
 
-    echo json_encode(["success" => true, "message" => "Profile updated successfully!"]);
-    $conn->close();
+        echo json_encode(["success" => true, "message" => "Profile updated successfully!"]);
+    } catch (PDOException $e) {
+        echo json_encode(["success" => false, "message" => "Database error: " . $e->getMessage()]);
+    }
     exit();
 }
 
@@ -104,58 +105,50 @@ if (isset($_POST['action']) && $_POST['action'] === 'update_photo') {
 
     if (empty($photo_url)) {
         echo json_encode(["success" => false, "message" => "Photo URL is empty"]);
-        $conn->close();
         exit();
     }
 
-    $stmt1 = $conn->prepare("
-        INSERT INTO user_profiles (user_id, profile_photo, theme, font_size) 
-        VALUES (?, ?, 'light', '16px')
-        ON DUPLICATE KEY UPDATE profile_photo = VALUES(profile_photo)
-    ");
-    $stmt1->bind_param("is", $user_id, $photo_url);
-    $ok1 = $stmt1->execute();
-    $stmt1->close();
-
-    if ($ok1) {
+    try {
+        if (profileRowExists($pdo, $user_id)) {
+            $stmt1 = $pdo->prepare("UPDATE user_profiles SET profile_photo = ? WHERE user_id = ?");
+            $stmt1->execute([$photo_url, $user_id]);
+        } else {
+            $stmt1 = $pdo->prepare("
+                INSERT INTO user_profiles (user_id, profile_photo, theme, font_size) 
+                VALUES (?, ?, 'light', '16px')
+            ");
+            $stmt1->execute([$user_id, $photo_url]);
+        }
         echo json_encode(["success" => true, "message" => "Photo synced!"]);
-    } else {
-        echo json_encode(["success" => false, "message" => "Sync failed: " . $conn->error]);
+    } catch (PDOException $e) {
+        echo json_encode(["success" => false, "message" => "Sync failed: " . $e->getMessage()]);
     }
-
-    $conn->close();
     exit();
 }
 
 // 3. Dynamic Partial Settings Update
-$conn->begin_transaction();
+$pdo->beginTransaction();
 try {
     // 3a. Update Barangay
     if (isset($_POST['barangay'])) {
         $brgy = trim($_POST['barangay']);
-        $stmt_b = $conn->prepare("UPDATE users SET barangay = ? WHERE id = ?");
-        $stmt_b->bind_param("si", $brgy, $user_id);
-        $stmt_b->execute();
-        $stmt_b->close();
+        $stmt_b = $pdo->prepare("UPDATE users SET barangay = ? WHERE id = ?");
+        $stmt_b->execute([$brgy, $user_id]);
         $_SESSION['barangay'] = $brgy;
     }
 
     // 3b. Update Responder Department (Team)
     if (isset($_POST['department'])) {
         $dept = trim($_POST['department']);
-        $stmt_d = $conn->prepare("UPDATE users SET department = ? WHERE id = ?");
-        $stmt_d->bind_param("si", $dept, $user_id);
-        $stmt_d->execute();
-        $stmt_d->close();
+        $stmt_d = $pdo->prepare("UPDATE users SET department = ? WHERE id = ?");
+        $stmt_d->execute([$dept, $user_id]);
     }
 
     // 3c. Update Responder Online Duty Status
     if (isset($_POST['is_online'])) {
         $is_online = (int)$_POST['is_online'];
-        $stmt_o = $conn->prepare("UPDATE users SET is_online = ? WHERE id = ?");
-        $stmt_o->bind_param("ii", $is_online, $user_id);
-        $stmt_o->execute();
-        $stmt_o->close();
+        $stmt_o = $pdo->prepare("UPDATE users SET is_online = ? WHERE id = ?");
+        $stmt_o->execute([$is_online, $user_id]);
     }
 
     // 3d. Update Theme and Font Preferences
@@ -163,33 +156,33 @@ try {
     $font_size = $_POST['font_size'] ?? null;
 
     if ($theme !== null || $font_size !== null) {
-        $existing = getExistingProfile($conn, $user_id);
+        $existing = getExistingProfile($pdo, $user_id);
 
         $final_theme = $theme !== null ? strtolower(trim($theme)) : ($existing['theme'] ?? 'light');
         $final_font  = $font_size !== null ? trim($font_size) : ($existing['font_size'] ?? '16px');
         $photo_keep  = $existing['profile_photo'] ?? null;
 
-        $stmt_pref = $conn->prepare("
-            INSERT INTO user_profiles (user_id, theme, font_size, profile_photo) 
-            VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE 
-                theme = VALUES(theme), 
-                font_size = VALUES(font_size)
-        ");
-        $stmt_pref->bind_param("isss", $user_id, $final_theme, $final_font, $photo_keep);
-        $stmt_pref->execute();
-        $stmt_pref->close();
+        if (profileRowExists($pdo, $user_id)) {
+            $stmt_pref = $pdo->prepare("UPDATE user_profiles SET theme = ?, font_size = ? WHERE user_id = ?");
+            $stmt_pref->execute([$final_theme, $final_font, $user_id]);
+        } else {
+            $stmt_pref = $pdo->prepare("
+                INSERT INTO user_profiles (user_id, theme, font_size, profile_photo) 
+                VALUES (?, ?, ?, ?)
+            ");
+            $stmt_pref->execute([$user_id, $final_theme, $final_font, $photo_keep]);
+        }
 
         $_SESSION['theme'] = $final_theme;
         $_SESSION['font_size'] = $final_font;
     }
 
-    $conn->commit();
+    $pdo->commit();
     echo json_encode(["success" => true, "message" => "Settings Saved Successfully!"]);
 
 } catch (Exception $e) {
-    $conn->rollback();
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     echo json_encode(["success" => false, "message" => $e->getMessage()]);
 }
-
-$conn->close();

@@ -37,29 +37,25 @@ if ($userMessage === '') {
 
 // ---------- 1. User's incident history ----------
 $historyContext = "The user has no recorded incident reports.";
-if ($userId !== '') {
+if ($userId !== '' && is_numeric($userId)) {
     try {
-        $stmt = $conn->prepare("
+        $uid = (int)$userId;
+        $stmt = $pdo->prepare("
             SELECT id, incident_type, status, barangay, created_at,
                    COALESCE(admin_remarks, 'No remarks logged.') AS remarks
             FROM incidents
-            WHERE user_id = ?
+            WHERE reported_by = ? OR client_id = ?
             ORDER BY created_at DESC
             LIMIT 5
         ");
-        if ($stmt) {
-            $stmt->bind_param("s", $userId);
-            $stmt->execute();
-            $res  = $stmt->get_result();
-            $rows = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
-            $stmt->close();
+        $stmt->execute([$uid, $uid]);
+        $rows = $stmt->fetchAll();
 
-            if (!empty($rows)) {
-                $historyContext = "User's recent emergency reports (newest first):\n";
-                foreach ($rows as $r) {
-                    $historyContext .= "- Report #{$r['id']} ({$r['incident_type']}) in Barangay {$r['barangay']}: "
-                        . "status '{$r['status']}', reported {$r['created_at']}. Admin remarks: {$r['remarks']}\n";
-                }
+        if (!empty($rows)) {
+            $historyContext = "User's recent emergency reports (newest first):\n";
+            foreach ($rows as $r) {
+                $historyContext .= "- Report #{$r['id']} ({$r['incident_type']}) in Barangay {$r['barangay']}: "
+                    . "status '{$r['status']}', reported {$r['created_at']}. Admin remarks: {$r['remarks']}\n";
             }
         }
     } catch (Throwable $e) {
@@ -72,13 +68,14 @@ if ($userId !== '') {
 $evacContext = "No evacuation centers found.";
 $topEvac = [];
 try {
-    $eRes = $conn->query("
+    $eStmt = $pdo->query("
         SELECT name, barangay, capacity, COALESCE(current_occupants, 0) AS current_occupants, latitude, longitude
         FROM evacuation_centers
     ");
-    if ($eRes && $eRes->num_rows > 0) {
+    $eRows = $eStmt->fetchAll();
+    if (!empty($eRows)) {
         $list = [];
-        while ($row = $eRes->fetch_assoc()) {
+        foreach ($eRows as $row) {
             $eLat = (float)($row['latitude'] ?? 0);
             $eLng = (float)($row['longitude'] ?? 0);
             $dist = null;

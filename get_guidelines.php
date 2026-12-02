@@ -4,11 +4,12 @@ header('Content-Type: application/json');
 
 require_once 'config.php';
 
-$res = $conn->query("SELECT id, title, content FROM disaster_guidelines ORDER BY id ASC");
 $guidelines = [];
 
-if ($res) {
-    while ($row = $res->fetch_assoc()) {
+try {
+    $stmt = $pdo->query("SELECT id, title, content FROM disaster_guidelines ORDER BY id ASC");
+
+    while ($row = $stmt->fetch()) {
         $rawLines = preg_split('/\r\n|\r|\n/', trim($row['content']));
         $steps = [];
         $stepCounter = 1;
@@ -60,7 +61,8 @@ if ($res) {
             'steps' => $steps
         ];
     }
+} catch (PDOException $e) {
+    error_log("get_guidelines.php error: " . $e->getMessage());
 }
 
 echo json_encode(['success' => true, 'data' => $guidelines]);
-$conn->close();

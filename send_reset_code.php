@@ -91,7 +91,7 @@ try {
     require_once __DIR__ . '/reset_helpers.php';
 
     // 2. Ensure table exists
-    ensure_reset_table($conn);
+    ensure_reset_table($pdo);
 
     // 3. Parse request
     $input = json_decode(file_get_contents('php://input'), true);
@@ -102,44 +102,36 @@ try {
     }
 
     // 4. Verify user exists
-    $stmt = $conn->prepare("SELECT id, first_name FROM users WHERE email = ? LIMIT 1");
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
-    $user = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    $stmt = $pdo->prepare("SELECT id, first_name FROM users WHERE email = ? LIMIT 1");
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
 
     if (!$user) {
         respond(false, "No account found with this email.");
     }
 
     // 5. Cooldown: stops people from spamming someone's inbox
-    $stmt = $conn->prepare(
+    $stmt = $pdo->prepare(
         "SELECT id FROM password_resets
-         WHERE email = ? AND created_at > (NOW() - INTERVAL 45 SECOND) LIMIT 1"
+         WHERE email = ? AND created_at > (NOW() - INTERVAL '45 SECOND') LIMIT 1"
     );
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
-    $tooSoon = $stmt->get_result()->num_rows > 0;
-    $stmt->close();
+    $stmt->execute([$email]);
+    $tooSoon = (bool)$stmt->fetch();
     if ($tooSoon) {
         respond(false, "Please wait a moment before requesting another code.");
     }
 
-    // 6. Create + store the code (expiry is computed by MySQL so timezones can't disagree)
+    // 6. Create + store the code (expiry is computed by PostgreSQL so timezones can't disagree)
     $code = (string)random_int(100000, 999999);
 
-    $stmt = $conn->prepare("DELETE FROM password_resets WHERE email = ?");
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
-    $stmt->close();
+    $stmt = $pdo->prepare("DELETE FROM password_resets WHERE email = ?");
+    $stmt->execute([$email]);
 
-    $stmt = $conn->prepare(
+    $stmt = $pdo->prepare(
         "INSERT INTO password_resets (email, code, expires_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))"
+         VALUES (?, ?, NOW() + INTERVAL '5 MINUTE')"
     );
-    $stmt->bind_param("ss", $email, $code);
-    $stmt->execute();
-    $stmt->close();
+    $stmt->execute([$email, $code]);
 
     // 7. Send the email
     $name = htmlspecialchars($user['first_name'], ENT_QUOTES, 'UTF-8');
@@ -159,10 +151,8 @@ try {
 
     if (!$sent) {
         // Remove the unused code so the cooldown doesn't block an immediate retry
-        $stmt = $conn->prepare("DELETE FROM password_resets WHERE email = ?");
-        $stmt->bind_param("s", $email);
-        $stmt->execute();
-        $stmt->close();
+        $stmt = $pdo->prepare("DELETE FROM password_resets WHERE email = ?");
+        $stmt->execute([$email]);
         respond(false, $error);
     }
 

@@ -11,12 +11,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once 'config.php';
 
+$db_connected = false;
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $pdo->query("SELECT 1");
+        $db_connected = true;
+    } catch (PDOException $e) {
+        $db_connected = false;
+    }
+}
+
 echo json_encode([
     "status" => "ok",
     "service" => "Dasma Alert API",
-    "db_connected" => isset($conn) && !$conn->connect_error,
+    "db_connected" => $db_connected,
     "timestamp" => date("Y-m-d H:i:s")
 ]);
-
-$conn->close();
 ?>

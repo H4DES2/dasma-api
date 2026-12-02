@@ -22,18 +22,15 @@ $whereClauses = [
     "incident_type IS NOT NULL"
 ];
 $params = [];
-$types  = "";
 
 if ($target_month > 0 && $target_month <= 12) {
-    $whereClauses[] = "MONTH(created_at) = ?";
+    $whereClauses[] = "EXTRACT(MONTH FROM created_at) = ?";
     $params[] = $target_month;
-    $types   .= "i";
 }
 
 if (!empty($target_brgy)) {
     $whereClauses[] = "LOWER(TRIM(barangay)) = LOWER(?)";
     $params[] = $target_brgy;
-    $types   .= "s";
 }
 
 $whereSql = implode(" AND ", $whereClauses);
@@ -42,38 +39,41 @@ $query = "
     SELECT 
         TRIM(barangay) AS barangay,
         TRIM(incident_type) AS incident_type,
-        MONTH(created_at) AS month,
+        EXTRACT(MONTH FROM created_at)::int AS month,
         COUNT(*) AS occurrences,
         SUM(CASE WHEN LOWER(severity) = 'critical' THEN 1 ELSE 0 END) AS critical_count,
-        ROUND(AVG(latitude), 6) AS lat,
-        ROUND(AVG(longitude), 6) AS lng
+        ROUND(AVG(latitude)::numeric, 6) AS lat,
+        ROUND(AVG(longitude)::numeric, 6) AS lng
     FROM incidents
     WHERE {$whereSql}
-    GROUP BY TRIM(barangay), TRIM(incident_type), MONTH(created_at)
+    GROUP BY TRIM(barangay), TRIM(incident_type), EXTRACT(MONTH FROM created_at)
     ORDER BY occurrences DESC, critical_count DESC
     LIMIT 60
 ";
 
-$stmt = $conn->prepare($query);
-if (!empty($params)) {
-    $stmt->bind_param($types, ...$params);
-}
-$stmt->execute();
-$dbResult = $stmt->get_result();
-
 $dataset = [];
-while ($row = $dbResult->fetch_assoc()) {
-    $dataset[] = [
-        'barangay'       => $row['barangay'],
-        'incident'       => $row['incident_type'],
-        'month'          => (int)$row['month'],
-        'occurrences'    => (int)$row['occurrences'],
-        'critical_cases' => (int)$row['critical_count'],
-        'lat'            => (float)$row['lat'],
-        'lng'            => (float)$row['lng']
-    ];
+try {
+    $stmt = $pdo->prepare($query);
+    $stmt->execute($params);
+
+    while ($row = $stmt->fetch()) {
+        $dataset[] = [
+            'barangay'       => $row['barangay'],
+            'incident'       => $row['incident_type'],
+            'month'          => (int)$row['month'],
+            'occurrences'    => (int)$row['occurrences'],
+            'critical_cases' => (int)$row['critical_count'],
+            'lat'            => (float)$row['lat'],
+            'lng'            => (float)$row['lng']
+        ];
+    }
+} catch (PDOException $e) {
+    echo json_encode([
+        'success' => false,
+        'message' => 'Database error: ' . $e->getMessage()
+    ]);
+    exit();
 }
-$stmt->close();
 
 if (empty($dataset)) {
     echo json_encode([

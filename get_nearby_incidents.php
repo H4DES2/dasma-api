@@ -21,49 +21,49 @@ if ($user_lat === 0.0 || $user_lng === 0.0) {
     exit();
 }
 
-// Robust query calculating distance dynamically from numeric latitude & longitude
+// Robust query calculating distance dynamically from numeric latitude & longitude using PostGIS
 $sql = "SELECT id, incident_type, severity, barangay, block, lot, phase, subdivision,
                created_at, latitude, longitude, image_path, status,
-               ST_Distance_Sphere(POINT(longitude, latitude), POINT(?, ?)) AS distance_meters 
-        FROM incidents 
-        WHERE status NOT IN ('archived', 'rejected') 
+               ST_DistanceSphere(
+                   ST_SetSRID(ST_MakePoint(longitude::double precision, latitude::double precision), 4326),
+                   ST_SetSRID(ST_MakePoint(CAST(? AS double precision), CAST(? AS double precision)), 4326)
+               ) AS distance_meters
+        FROM incidents
+        WHERE status NOT IN ('archived', 'rejected')
+          AND latitude IS NOT NULL AND longitude IS NOT NULL
           AND latitude != 0 AND longitude != 0
-          AND ST_Distance_Sphere(POINT(longitude, latitude), POINT(?, ?)) <= ?
-        ORDER BY distance_meters ASC 
+          AND ST_DistanceSphere(
+                  ST_SetSRID(ST_MakePoint(longitude::double precision, latitude::double precision), 4326),
+                  ST_SetSRID(ST_MakePoint(CAST(? AS double precision), CAST(? AS double precision)), 4326)
+              ) <= ?
+        ORDER BY distance_meters ASC
         LIMIT 50";
 
-$stmt = $conn->prepare($sql);
+try {
+    $stmt = $pdo->prepare($sql);
+    // Bind coordinates: ST_MakePoint(lng, lat)
+    $stmt->execute([$user_lng, $user_lat, $user_lng, $user_lat, $radius_meters]);
 
-if (!$stmt) {
-    echo json_encode(['success' => false, 'message' => 'Database query preparation failed: ' . $conn->error]);
-    exit();
+    $incidents = [];
+    while ($row = $stmt->fetch()) {
+        $row['distance_km'] = round($row['distance_meters'] / 1000, 2);
+
+        // Format consolidated address
+        $addr_parts = array_filter([
+            !empty($row['subdivision']) ? 'Subd: ' . $row['subdivision'] : '',
+            !empty($row['phase'])       ? 'Ph ' . $row['phase'] : '',
+            !empty($row['block'])       ? 'Blk ' . $row['block'] : '',
+            !empty($row['lot'])         ? 'Lot ' . $row['lot'] : ''
+        ]);
+
+        $prefix = !empty($addr_parts) ? implode(', ', $addr_parts) . ', ' : '';
+        $row['formatted_address'] = $prefix . 'Brgy. ' . $row['barangay'];
+
+        $incidents[] = $row;
+    }
+
+    echo json_encode(['success' => true, 'data' => $incidents]);
+} catch (PDOException $e) {
+    echo json_encode(['success' => false, 'message' => 'Database query failed: ' . $e->getMessage()]);
 }
-
-// Bind coordinates: POINT(lng, lat)
-$stmt->bind_param("ddddi", $user_lng, $user_lat, $user_lng, $user_lat, $radius_meters);
-$stmt->execute();
-$result = $stmt->get_result();
-
-$incidents = [];
-while ($row = $result->fetch_assoc()) {
-    $row['distance_km'] = round($row['distance_meters'] / 1000, 2);
-
-    // Format consolidated address
-    $addr_parts = array_filter([
-        !empty($row['subdivision']) ? 'Subd: ' . $row['subdivision'] : '',
-        !empty($row['phase'])       ? 'Ph ' . $row['phase'] : '',
-        !empty($row['block'])       ? 'Blk ' . $row['block'] : '',
-        !empty($row['lot'])         ? 'Lot ' . $row['lot'] : ''
-    ]);
-    
-    $prefix = !empty($addr_parts) ? implode(', ', $addr_parts) . ', ' : '';
-    $row['formatted_address'] = $prefix . 'Brgy. ' . $row['barangay'];
-
-    $incidents[] = $row;
-}
-
-$stmt->close();
-$conn->close();
-
-echo json_encode(['success' => true, 'data' => $incidents]);
 ?>

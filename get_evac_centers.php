@@ -12,17 +12,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once 'config.php';
 
 $query = "SELECT id, name, barangay, capacity, current_occupants, latitude, longitude, status FROM evacuation_centers";
-$result = $conn->query($query);
 
-if ($result) {
-    $centers = [];
-    while ($row = $result->fetch_assoc()) {
-        $centers[] = $row;
-    }
+try {
+    $stmt = $pdo->query($query);
+    $centers = $stmt->fetchAll();
     echo json_encode(['success' => true, 'data' => $centers]);
-} else {
-    echo json_encode(['success' => false, 'error' => $conn->error]);
+} catch (PDOException $e) {
+    echo json_encode(['success' => false, 'error' => $e->getMessage()]);
 }
-
-$conn->close();
 ?>

@@ -2,10 +2,10 @@
 require_once 'config.php';
 
 class Auth {
-    private $conn;
+    private $pdo;
     
     public function __construct($database_connection) {
-        $this->conn = $database_connection;
+        $this->pdo = $database_connection;
     }
     
     // Accepts registration parameters
@@ -20,44 +20,40 @@ class Auth {
         
         $hash = password_hash($password, PASSWORD_DEFAULT);
         
-        $stmt = $this->conn->prepare("INSERT INTO users (username, email, password, role, status) VALUES (?, ?, ?, 'user', 'Active')");
-        $stmt->bind_param("sss", $username, $email, $hash);
-        
-        if ($stmt->execute()) {
-            $user_id = $this->conn->insert_id;
-            $stmt->close();
+        try {
+            $stmt = $this->pdo->prepare("INSERT INTO users (username, email, password, role, status) VALUES (?, ?, ?, 'user', 'Active') RETURNING id");
+            $stmt->execute([$username, $email, $hash]);
+            $user_id = $stmt->fetchColumn();
             
-            $stmt_profile = $this->conn->prepare("INSERT INTO client_profiles (user_id, first_name, last_name, phone) VALUES (?, ?, ?, ?)");
-            $stmt_profile->bind_param("isss", $user_id, $first_name, $last_name, $mobile);
-            $stmt_profile->execute();
-            $stmt_profile->close();
+            $stmt_profile = $this->pdo->prepare("INSERT INTO client_profiles (user_id, first_name, last_name, phone) VALUES (?, ?, ?, ?)");
+            $stmt_profile->execute([$user_id, $first_name, $last_name, $mobile]);
             
             return ['success' => true, 'message' => 'Account created!'];
+        } catch (PDOException $e) {
+            return ['success' => false, 'message' => 'DB Error or Username taken'];
         }
-        $stmt->close();
-        return ['success' => false, 'message' => 'DB Error or Username taken'];
     }
 
     public function login($username, $password) {
-        $stmt = $this->conn->prepare("SELECT id, username, password, first_name, last_name, role FROM users WHERE username = ?");
-        $stmt->bind_param("s", $username);
-        $stmt->execute();
-        $result = $stmt->get_result();
+        try {
+            $stmt = $this->pdo->prepare("SELECT id, username, password, first_name, last_name, role FROM users WHERE LOWER(username) = LOWER(?)");
+            $stmt->execute([$username]);
 
-        if ($user = $result->fetch_assoc()) {
-            if (password_verify($password, $user['password'])) {
-                $stmt->close();
-                return [
-                    "success" => true,
-                    "id" => $user['id'],
-                    "username" => $user['username'],
-                    "fname" => $user['first_name'],
-                    "lname" => $user['last_name'],
-                    "role" => $user['role']
-                ];
+            if ($user = $stmt->fetch()) {
+                if (password_verify($password, $user['password'])) {
+                    return [
+                        "success" => true,
+                        "id" => $user['id'],
+                        "username" => $user['username'],
+                        "fname" => $user['first_name'],
+                        "lname" => $user['last_name'],
+                        "role" => $user['role']
+                    ];
+                }
             }
+        } catch (PDOException $e) {
+            return ["success" => false, "message" => "Invalid credentials"];
         }
-        $stmt->close();
         return ["success" => false, "message" => "Invalid credentials"];
     }
 
@@ -78,5 +74,5 @@ class Auth {
     }
 }
 
-$auth = new Auth($conn);
+$auth = new Auth($pdo);
 ?>

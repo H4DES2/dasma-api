@@ -17,7 +17,7 @@ function respond(bool $success, string $message): void
 try {
     require_once __DIR__ . '/config.php';
     require_once __DIR__ . '/reset_helpers.php';
-    ensure_reset_table($conn);
+    ensure_reset_table($pdo);
 
     $input        = json_decode(file_get_contents('php://input'), true);
     $email        = trim($_POST['email'] ?? $input['email'] ?? '');
@@ -34,26 +34,22 @@ try {
     // The code must be sent again here and still be valid.
     // (Before, anyone who triggered a code email for an address could reset that
     // account's password without ever knowing the code.)
-    [$ok, $message] = check_reset_code($conn, $email, $code);
+    [$ok, $message] = check_reset_code($pdo, $email, $code);
     if (!$ok) {
         respond(false, $message);
     }
 
     $hashed_pwd = password_hash($new_password, PASSWORD_DEFAULT);
-    $stmt = $conn->prepare("UPDATE users SET password = ? WHERE email = ?");
-    $stmt->bind_param("ss", $hashed_pwd, $email);
-    $updated = $stmt->execute();
-    $stmt->close();
+    $stmt = $pdo->prepare("UPDATE users SET password = ? WHERE email = ?");
+    $updated = $stmt->execute([$hashed_pwd, $email]);
 
     if (!$updated) {
         respond(false, "Failed to update password.");
     }
 
     // Burn the code so it can't be used again
-    $stmt = $conn->prepare("DELETE FROM password_resets WHERE email = ?");
-    $stmt->bind_param("s", $email);
-    $stmt->execute();
-    $stmt->close();
+    $stmt = $pdo->prepare("DELETE FROM password_resets WHERE email = ?");
+    $stmt->execute([$email]);
 
     respond(true, "Password updated successfully.");
 } catch (Throwable $e) {

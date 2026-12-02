@@ -25,19 +25,17 @@ try {
             SET assigned_to = ?, 
                 status = 'dispatched' 
             WHERE id = ?";
-            
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param("si", $team_name, $incident_id);
 
-    if ($stmt->execute()) {
+    $stmt = $pdo->prepare($sql);
+
+    if ($stmt->execute([$team_name, (int)$incident_id])) {
         echo json_encode(["success" => true, "message" => "Successfully assigned to $team_name"]);
     } else {
         echo json_encode(["success" => false, "message" => "Database update failed"]);
     }
-    $stmt->close();
+} catch (PDOException $e) {
+    echo json_encode(["success" => false, "message" => $e->getMessage()]);
 } catch (Exception $e) {
     echo json_encode(["success" => false, "message" => $e->getMessage()]);
 }
-
-$conn->close();
 ?>

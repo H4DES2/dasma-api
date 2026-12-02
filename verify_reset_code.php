@@ -11,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit();
 try {
     require_once __DIR__ . '/config.php';
     require_once __DIR__ . '/reset_helpers.php';
-    ensure_reset_table($conn);
+    ensure_reset_table($pdo);
 
     $input = json_decode(file_get_contents('php://input'), true);
     $email = trim($_POST['email'] ?? $input['email'] ?? '');
@@ -22,14 +22,12 @@ try {
         exit();
     }
 
-    [$ok, $message] = check_reset_code($conn, $email, $code);
+    [$ok, $message] = check_reset_code($pdo, $email, $code);
 
     echo json_encode([
         "success" => $ok,
         "message" => $ok ? "Code verified successfully." : $message,
     ]);
-
-    $conn->close();
 } catch (Throwable $e) {
     error_log('verify_reset_code: ' . $e->getMessage());
     echo json_encode(["success" => false, "message" => "Server error. Please try again."]);

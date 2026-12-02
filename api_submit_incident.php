@@ -13,37 +13,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once __DIR__ . '/config.php';
 header("Content-Type: application/json; charset=UTF-8");
 
-$conn->query("CREATE TABLE IF NOT EXISTS api_rate_limits (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    identifier VARCHAR(64) NOT NULL,
-    identifier_type ENUM('ip', 'user') NOT NULL,
-    endpoint VARCHAR(50) NOT NULL,
-    request_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_rate_lookup (identifier, identifier_type, endpoint, request_time)
-)");
-
-// Check and repair older schema variations
-$check_identifier = $conn->query("SHOW COLUMNS FROM api_rate_limits LIKE 'identifier'");
-if ($check_identifier && $check_identifier->num_rows === 0) {
-    $conn->query("DROP TABLE api_rate_limits");
-    $conn->query("CREATE TABLE api_rate_limits (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        identifier VARCHAR(64) NOT NULL,
-        identifier_type ENUM('ip', 'user') NOT NULL,
-        endpoint VARCHAR(50) NOT NULL,
-        request_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_rate_lookup (identifier, identifier_type, endpoint, request_time)
-    )");
-}
 // Auto-create API rate limiting table if missing
-$conn->query("CREATE TABLE IF NOT EXISTS api_rate_limits (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    identifier VARCHAR(64) NOT NULL,
-    identifier_type ENUM('ip', 'user') NOT NULL,
-    endpoint VARCHAR(50) NOT NULL,
-    request_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_rate_lookup (identifier, identifier_type, endpoint, request_time)
-)");
+try {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS api_rate_limits (
+        id SERIAL PRIMARY KEY,
+        identifier VARCHAR(64) NOT NULL,
+        identifier_type VARCHAR(10) NOT NULL CHECK (identifier_type IN ('ip', 'user')),
+        endpoint VARCHAR(50) NOT NULL,
+        request_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_rate_lookup ON api_rate_limits (identifier, identifier_type, endpoint, request_time)");
+
+    // Check and repair older schema variations
+    $check_identifier = $pdo->query("
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'api_rate_limits'
+          AND column_name = 'identifier'
+    ");
+    if ($check_identifier && $check_identifier->fetchColumn() === false) {
+        $pdo->exec("DROP TABLE api_rate_limits");
+        $pdo->exec("CREATE TABLE api_rate_limits (
+            id SERIAL PRIMARY KEY,
+            identifier VARCHAR(64) NOT NULL,
+            identifier_type VARCHAR(10) NOT NULL CHECK (identifier_type IN ('ip', 'user')),
+            endpoint VARCHAR(50) NOT NULL,
+            request_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_rate_lookup ON api_rate_limits (identifier, identifier_type, endpoint, request_time)");
+    }
+} catch (PDOException $e) {
+    error_log('[rate_limit_setup] ' . $e->getMessage());
+}
 
 // 1. Identify Client IP & Extract User ID
 $ip_address = $_SERVER['HTTP_CF_CONNECTING_IP'] 
@@ -65,19 +67,17 @@ if (!$user_id_int) {
 $endpoint_tag = 'submit_incident';
 $user_str_id  = (string)$user_id_int;
 
-$user_rate_stmt = $conn->prepare("
-    SELECT TIMESTAMPDIFF(SECOND, MAX(request_time), NOW()) AS elapsed_sec 
+$user_rate_stmt = $pdo->prepare("
+    SELECT FLOOR(EXTRACT(EPOCH FROM (NOW() - MAX(request_time)))) AS elapsed_sec 
     FROM api_rate_limits 
     WHERE identifier = ? 
       AND identifier_type = 'user' 
       AND endpoint = ?
 ");
-$user_rate_stmt->bind_param("ss", $user_str_id, $endpoint_tag);
-$user_rate_stmt->execute();
-$rate_res = $user_rate_stmt->get_result()->fetch_assoc();
-$user_rate_stmt->close();
+$user_rate_stmt->execute([$user_str_id, $endpoint_tag]);
+$rate_res = $user_rate_stmt->fetch();
 
-$elapsed = $rate_res['elapsed_sec'] !== null ? (int)$rate_res['elapsed_sec'] : null;
+$elapsed = ($rate_res && $rate_res['elapsed_sec'] !== null) ? (int)$rate_res['elapsed_sec'] : null;
 
 if ($elapsed !== null && $elapsed < 30) {
     $remaining = 30 - $elapsed;
@@ -90,18 +90,16 @@ if ($elapsed !== null && $elapsed < 30) {
 }
 
 // Tier B: IP-Level Limit (Max 20 requests per 60 seconds to accommodate CGNAT mobile networks)
-$ip_rate_stmt = $conn->prepare("
-    SELECT COUNT(*) as cnt 
+$ip_rate_stmt = $pdo->prepare("
+    SELECT COUNT(*) AS cnt 
     FROM api_rate_limits 
     WHERE identifier = ? 
       AND identifier_type = 'ip' 
       AND endpoint = ? 
-      AND request_time >= (NOW() - INTERVAL 1 MINUTE)
+      AND request_time >= (NOW() - INTERVAL '1 MINUTE')
 ");
-$ip_rate_stmt->bind_param("ss", $ip_address, $endpoint_tag);
-$ip_rate_stmt->execute();
-$ip_rate = $ip_rate_stmt->get_result()->fetch_assoc()['cnt'] ?? 0;
-$ip_rate_stmt->close();
+$ip_rate_stmt->execute([$ip_address, $endpoint_tag]);
+$ip_rate = (int)($ip_rate_stmt->fetch()['cnt'] ?? 0);
 
 if ($ip_rate >= 20) {
     http_response_code(429);
@@ -142,30 +140,25 @@ if ($latitude < $min_lat || $latitude > $max_lat || $longitude < $min_lng || $lo
 }
 
 // 4. Server-side Deduplication Guard
-$stmt_dup = $conn->prepare("
+$stmt_dup = $pdo->prepare("
     SELECT id FROM incidents 
     WHERE reported_by = ? 
       AND incident_type = ? 
-      AND created_at >= (NOW() - INTERVAL 30 SECOND)
+      AND created_at >= (NOW() - INTERVAL '30 SECOND')
     LIMIT 1
 ");
-$stmt_dup->bind_param("is", $user_id_int, $incident_type);
-$stmt_dup->execute();
-$dup_res = $stmt_dup->get_result();
+$stmt_dup->execute([$user_id_int, $incident_type]);
 
-if ($dup_row = $dup_res->fetch_assoc()) {
+if ($dup_row = $stmt_dup->fetch()) {
     $existing_id = $dup_row['id'];
-    $stmt_dup->close();
     echo json_encode([
         "success" => true,
         "message" => "SOS already received. Units are on alert.",
         "incident_id" => $existing_id,
         "resolved_barangay" => $raw_barangay
     ]);
-    $conn->close();
     exit();
 }
-$stmt_dup->close();
 
 $barangay = trim($raw_barangay);
 if ($barangay === '' || str_contains($barangay, 'Unknown') || str_contains($barangay, 'Outside')) {
@@ -191,11 +184,11 @@ if ($incident_id_in > 0 || array_key_exists('triage_option_ids', $_POST)) {
         if (!is_array($opt_ids)) $opt_ids = [];
 
         // The incident_type text is what gets stored, so it decides; the id is only a fallback.
-        $triage_incident_id = triageResolveIncidentId($conn, $incident_type);
+        $triage_incident_id = triageResolveIncidentId($pdo, $incident_type);
         if ($triage_incident_id <= 0) $triage_incident_id = $incident_id_in;
 
         if ($triage_incident_id > 0) {
-            $triage_result = triageComputeSeverity($conn, $triage_incident_id, $opt_ids);
+            $triage_result = triageComputeSeverity($pdo, $triage_incident_id, $opt_ids);
             if ($triage_result) {
                 $final_level        = triageApplyDescription($triage_result['level'], $description);
                 $triage_desc_raised = $final_level > $triage_result['level'];
@@ -270,15 +263,13 @@ if (isset($_FILES['evidence_photo']) && $_FILES['evidence_photo']['error'] === U
 }
 
 // 6. Database Insertion
-$conn->begin_transaction();
+$pdo->beginTransaction();
 
 try {
     // Validate reported_by user exists to satisfy foreign key constraints
-    $check_user = $conn->prepare("SELECT id FROM users WHERE id = ? LIMIT 1");
-    $check_user->bind_param("i", $user_id_int);
-    $check_user->execute();
-    $u_exists = $check_user->get_result()->fetch_assoc();
-    $check_user->close();
+    $check_user = $pdo->prepare("SELECT id FROM users WHERE id = ? LIMIT 1");
+    $check_user->execute([$user_id_int]);
+    $u_exists = $check_user->fetch();
 
     if (!$u_exists) {
         // Fall back to a default valid admin/user id or null if allowed
@@ -287,15 +278,11 @@ try {
 
     $sql_inc = "INSERT INTO incidents 
                 (reported_by, barangay, block, lot, phase, subdivision, incident_type, severity, latitude, longitude, accuracy_meters, status, is_verified, image_path, admin_remarks) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                RETURNING id";
     
-    $stmt_inc = $conn->prepare($sql_inc);
-    if (!$stmt_inc) {
-        throw new Exception("Prepare failed: " . $conn->error);
-    }
-
-    $stmt_inc->bind_param(
-        "isssssssdddsiss",
+    $stmt_inc = $pdo->prepare($sql_inc);
+    $stmt_inc->execute([
         $user_id_int,
         $barangay,
         $block,
@@ -311,14 +298,9 @@ try {
         $is_verified,
         $image_path,
         $admin_remarks
-    );
+    ]);
 
-    if (!$stmt_inc->execute()) {
-        throw new Exception("Execute failed: " . $stmt_inc->error);
-    }
-    
-    $new_incident_id = $conn->insert_id;
-    $stmt_inc->close();
+    $new_incident_id = (int)$stmt_inc->fetchColumn();
 
     // Compile log entry
     $address_details = [];
@@ -337,16 +319,15 @@ try {
 
     if (!empty($full_log)) {
         $sql_log = "INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)";
-        $stmt_log = $conn->prepare($sql_log);
+        $stmt_log = $pdo->prepare($sql_log);
         $formatted_log = "REPORTER LOG: " . implode(" - ", $full_log);
-        $stmt_log->bind_param("iis", $new_incident_id, $user_id_int, $formatted_log);
-        $stmt_log->execute();
-        $stmt_log->close();
+        $stmt_log->execute([$new_incident_id, $user_id_int, $formatted_log]);
     }
 
     // Triage details: keep the answers with the report and show them to dispatchers in the log
     if ($triage_result) {
         try {
+            $pdo->exec("SAVEPOINT sp_triage_answers");
             $snapshot = json_encode([
                 'severity'           => $severity,
                 'triage_severity'    => $triage_result['severity'],
@@ -354,15 +335,16 @@ try {
                 'answers'            => $triage_result['answers'],
                 'unanswered'         => $triage_result['unanswered'],
             ], JSON_UNESCAPED_UNICODE);
-            $stmt_t = $conn->prepare("UPDATE incidents SET triage_answers = ? WHERE id = ?");
-            $stmt_t->bind_param("si", $snapshot, $new_incident_id);
-            $stmt_t->execute();
-            $stmt_t->close();
+            $stmt_t = $pdo->prepare("UPDATE incidents SET triage_answers = ? WHERE id = ?");
+            $stmt_t->execute([$snapshot, $new_incident_id]);
+            $pdo->exec("RELEASE SAVEPOINT sp_triage_answers");
         } catch (Throwable $te) {
+            $pdo->exec("ROLLBACK TO SAVEPOINT sp_triage_answers");
             error_log('[triage] could not store answers: ' . $te->getMessage());
         }
 
         try {
+            $pdo->exec("SAVEPOINT sp_triage_log");
             $pairs = [];
             foreach ($triage_result['answers'] as $a) {
                 $pairs[] = $a['question'] . ' > ' . $a['answer'];
@@ -370,24 +352,20 @@ try {
             $triage_log = "TRIAGE: {$severity}";
             if ($pairs) $triage_log .= ' | ' . implode(' | ', $pairs);
             if ($triage_result['unanswered'] > 0) $triage_log .= ' | Not answered: ' . $triage_result['unanswered'];
-            $stmt_tl = $conn->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
-            $stmt_tl->bind_param("iis", $new_incident_id, $user_id_int, $triage_log);
-            $stmt_tl->execute();
-            $stmt_tl->close();
+            $stmt_tl = $pdo->prepare("INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)");
+            $stmt_tl->execute([$new_incident_id, $user_id_int, $triage_log]);
+            $pdo->exec("RELEASE SAVEPOINT sp_triage_log");
         } catch (Throwable $te) {
+            $pdo->exec("ROLLBACK TO SAVEPOINT sp_triage_log");
             error_log('[triage] could not write triage log: ' . $te->getMessage());
         }
     }
 
     // Record valid submission for both User and IP tiers
-    $stmt_track = $conn->prepare("INSERT INTO api_rate_limits (identifier, identifier_type, endpoint) VALUES (?, 'user', ?), (?, 'ip', ?)");
-    if ($stmt_track) {
-        $stmt_track->bind_param("ssss", $user_str_id, $endpoint_tag, $ip_address, $endpoint_tag);
-        $stmt_track->execute();
-        $stmt_track->close();
-    }
+    $stmt_track = $pdo->prepare("INSERT INTO api_rate_limits (identifier, identifier_type, endpoint) VALUES (?, 'user', ?), (?, 'ip', ?)");
+    $stmt_track->execute([$user_str_id, $endpoint_tag, $ip_address, $endpoint_tag]);
 
-    $conn->commit();
+    $pdo->commit();
     echo json_encode([
         "success" => true,
         "message" => "SOS Transmitted successfully!",
@@ -397,8 +375,8 @@ try {
     ]);
 
 } catch (Exception $e) {
-    $conn->rollback();
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     echo json_encode(["success" => false, "message" => "System Error: " . $e->getMessage()]);
 }
-
-$conn->close();

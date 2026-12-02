@@ -19,24 +19,19 @@ if (empty($fname)) {
     exit();
 }
 
-$sql = "SELECT incidents.type, incidents.status, incidents.created_at 
-        FROM incidents 
-        JOIN users ON incidents.user_id = users.id 
-        WHERE users.first_name = ? 
-        ORDER BY incidents.created_at DESC";
+try {
+    $sql = "SELECT incidents.incident_type AS type, incidents.status, incidents.created_at 
+            FROM incidents 
+            JOIN users ON incidents.reported_by = users.id 
+            WHERE users.first_name = ? 
+            ORDER BY incidents.created_at DESC";
 
-$stmt = $conn->prepare($sql);
-$stmt->bind_param("s", $fname);
-$stmt->execute();
-$result = $stmt->get_result();
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$fname]);
+    $alerts = $stmt->fetchAll();
 
-$alerts = [];
-while ($row = $result->fetch_assoc()) {
-    $alerts[] = $row;
+    echo json_encode(["status" => "success", "data" => $alerts]);
+} catch (PDOException $e) {
+    echo json_encode(["status" => "error", "message" => "Database error: " . $e->getMessage()]);
 }
-
-echo json_encode(["status" => "success", "data" => $alerts]);
-
-$stmt->close();
-$conn->close();
 ?>

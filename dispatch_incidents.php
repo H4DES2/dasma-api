@@ -22,7 +22,7 @@ if (!$incident_id || empty($team_name)) {
     exit();
 }
 
-$conn->begin_transaction();
+$pdo->beginTransaction();
 
 try {
     // 2. Update the incident record: Set team, change status to 'dispatched', verify flag
@@ -33,22 +33,16 @@ try {
                 is_verified = 1
             WHERE id = ?";
 
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param("ssi", $team_name, $remarks, $incident_id); //[cite: 25]
-    $stmt->execute();
-    $stmt->close();
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$team_name, $remarks, $incident_id]);
 
     // 3. Update the response team's operational readiness in response_teams
     $sql_team = "UPDATE response_teams 
                  SET status = 'deployed', 
                      current_incident_id = ? 
                  WHERE team_name = ?";
-    $stmt_team = $conn->prepare($sql_team);
-    if ($stmt_team) {
-        $stmt_team->bind_param("is", $incident_id, $team_name);
-        $stmt_team->execute();
-        $stmt_team->close();
-    }
+    $stmt_team = $pdo->prepare($sql_team);
+    $stmt_team->execute([$incident_id, $team_name]);
 
     // 4. Log the dispatch event to incident_logs for audit compliance
     $log_message = "DISPATCH ORDER: Dispatched [{$team_name}] to the incident.";
@@ -57,24 +51,25 @@ try {
     }
 
     $sql_log = "INSERT INTO incident_logs (incident_id, user_id, log_message) VALUES (?, ?, ?)";
-    $stmt_log = $conn->prepare($sql_log);
-    if ($stmt_log) {
-        $stmt_log->bind_param("iis", $incident_id, $admin_id, $log_message);
-        $stmt_log->execute();
-        $stmt_log->close();
-    }
+    $stmt_log = $pdo->prepare($sql_log);
+    $stmt_log->execute([$incident_id, $admin_id, $log_message]);
 
-    $conn->commit();
+    $pdo->commit();
 
     echo json_encode([
         "success" => true, 
         "message" => "Incident #$incident_id successfully assigned to $team_name and unit status marked as deployed."
     ]);
 
+} catch (PDOException $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    echo json_encode(["success" => false, "message" => "Dispatch failed: " . $e->getMessage()]);
 } catch (Exception $e) {
-    $conn->rollback();
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     echo json_encode(["success" => false, "message" => "Dispatch failed: " . $e->getMessage()]);
 }
-
-$conn->close();
 ?>

@@ -19,20 +19,18 @@ if (!function_exists('triageLevelName')) {
 
 if (!function_exists('triageResolveIncidentId')) {
     /** Find the incident id from a "Type - Sub-type" string (used when the app sends no id). */
-    function triageResolveIncidentId(mysqli $conn, string $incidentType): int {
+    function triageResolveIncidentId(PDO $pdo, string $incidentType): int {
         $parts = explode(' - ', $incidentType, 2);
         if (count($parts) !== 2) return 0;
         $type = trim($parts[0]);
         $name = trim($parts[1]);
-        $st = $conn->prepare(
+        $st = $pdo->prepare(
             "SELECT ei.id FROM emergency_incidents ei
                JOIN emergency_types t ON t.id = ei.type_id
               WHERE t.name = ? AND ei.name = ? LIMIT 1"
         );
-        $st->bind_param('ss', $type, $name);
-        $st->execute();
-        $row = $st->get_result()->fetch_assoc();
-        $st->close();
+        $st->execute([$type, $name]);
+        $row = $st->fetch();
         return $row ? (int)$row['id'] : 0;
     }
 }
@@ -62,40 +60,37 @@ if (!function_exists('triageComputeSeverity')) {
      * Returns ['level','severity','answers','unanswered'] or null when the incident id is unknown.
      * Options that do not belong to a question linked to this incident are ignored.
      */
-    function triageComputeSeverity(mysqli $conn, int $incidentId, array $optionIds): ?array {
-        $st = $conn->prepare("SELECT type_id, base_level FROM emergency_incidents WHERE id = ?");
-        $st->bind_param('i', $incidentId);
-        $st->execute();
-        $inc = $st->get_result()->fetch_assoc();
-        $st->close();
+    function triageComputeSeverity(PDO $pdo, int $incidentId, array $optionIds): ?array {
+        $st = $pdo->prepare("SELECT type_id, base_level FROM emergency_incidents WHERE id = ?");
+        $st->execute([$incidentId]);
+        $inc = $st->fetch();
         if (!$inc) return null;
 
         $typeId = (int)$inc['type_id'];
-        $st = $conn->prepare(
+        $st = $pdo->prepare(
             "SELECT DISTINCT q.id, q.unsure_level
                FROM triage_questions q
                JOIN triage_question_links l ON l.question_id = q.id
               WHERE q.status = 'active'
                 AND (l.incident_id = ? OR (l.incident_id IS NULL AND l.type_id = ?) OR (l.incident_id IS NULL AND l.type_id IS NULL))"
         );
-        $st->bind_param('ii', $incidentId, $typeId);
-        $st->execute();
+        $st->execute([$incidentId, $typeId]);
         $linked = [];
-        foreach ($st->get_result()->fetch_all(MYSQLI_ASSOC) as $r) {
+        foreach ($st->fetchAll() as $r) {
             $linked[(int)$r['id']] = (int)$r['unsure_level'];
         }
-        $st->close();
 
         $answered = [];
         $ids = array_values(array_unique(array_filter(array_map('intval', $optionIds), fn($v) => $v > 0)));
         if ($ids && $linked) {
-            $in = implode(',', $ids); // integers only
-            $res = $conn->query(
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $st = $pdo->prepare(
                 "SELECT o.question_id, o.level, o.label, q.question_text
                    FROM triage_options o JOIN triage_questions q ON q.id = o.question_id
-                  WHERE o.id IN ($in)"
+                  WHERE o.id IN ($placeholders)"
             );
-            foreach ($res->fetch_all(MYSQLI_ASSOC) as $r) {
+            $st->execute($ids);
+            foreach ($st->fetchAll() as $r) {
                 $qid = (int)$r['question_id'];
                 if (!isset($linked[$qid])) continue;
                 $lvl = (int)$r['level'];

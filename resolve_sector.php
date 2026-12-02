@@ -14,18 +14,26 @@ $sql = "
     SELECT name 
     FROM barangays 
     WHERE boundary IS NOT NULL 
-    ORDER BY ST_Distance(ST_SRID(boundary, 0), POINT(?, ?)) ASC 
+    ORDER BY ST_Distance(
+        ST_SetSRID(boundary, 4326),
+        ST_SetSRID(ST_MakePoint(CAST(? AS double precision), CAST(? AS double precision)), 4326)
+    ) ASC 
     LIMIT 1
 ";
 
-$stmt = $conn->prepare($sql);
-$stmt->bind_param("dd", $lng, $lat);
-$stmt->execute();
-$res = $stmt->get_result();
-$row = $res->fetch_assoc();
-$stmt->close();
+try {
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$lng, $lat]);
+    $row = $stmt->fetch();
 
-echo json_encode([
-    'success' => true,
-    'barangay' => $row['name'] ?? 'Zone IV'
-]);
+    echo json_encode([
+        'success' => true,
+        'barangay' => $row['name'] ?? 'Zone IV'
+    ]);
+} catch (PDOException $e) {
+    echo json_encode([
+        'success' => false,
+        'barangay' => 'Unknown Location',
+        'message' => 'Database error: ' . $e->getMessage()
+    ]);
+}

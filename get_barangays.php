@@ -3,22 +3,24 @@ require_once __DIR__ . '/config.php';
 header("Content-Type: application/json; charset=UTF-8");
 
 $barangays = [];
-$tableCheck = $conn->query("SHOW TABLES LIKE 'barangays'");
+try {
+    $tableStmt = $pdo->prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ?");
+    $tableStmt->execute(['barangays']);
 
-if ($tableCheck && $tableCheck->num_rows > 0) {
-    $colCheck = $conn->query("SHOW COLUMNS FROM barangays LIKE 'status'");
-    $hasStatus = ($colCheck && $colCheck->num_rows > 0);
+    if ($tableStmt->fetchColumn()) {
+        $colStmt = $pdo->prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? AND column_name = ?");
+        $colStmt->execute(['barangays', 'status']);
+        $hasStatus = (bool)$colStmt->fetchColumn();
 
-    $sql = $hasStatus 
-        ? "SELECT id, name FROM barangays WHERE status = 'active' ORDER BY name ASC" 
-        : "SELECT id, name FROM barangays ORDER BY name ASC";
+        $sql = $hasStatus
+            ? "SELECT id, name FROM barangays WHERE status = 'active' ORDER BY name ASC"
+            : "SELECT id, name FROM barangays ORDER BY name ASC";
 
-    $result = $conn->query($sql);
-    if ($result) {
-        while ($row = $result->fetch_assoc()) {
-            $barangays[] = $row;
-        }
+        $stmt = $pdo->query($sql);
+        $barangays = $stmt->fetchAll();
     }
+} catch (PDOException $e) {
+    error_log("get_barangays.php error: " . $e->getMessage());
 }
 
 if (empty($barangays)) {
@@ -57,6 +59,5 @@ $response = [
 ];
 
 echo json_encode($response);
-$conn->close();
 exit();
 ?>

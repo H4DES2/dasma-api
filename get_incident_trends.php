@@ -17,18 +17,15 @@ $target_month = isset($_GET['month']) ? (int)$_GET['month'] : 0;
 
 $whereClauses = ["barangay IS NOT NULL", "barangay != ''", "incident_type IS NOT NULL"];
 $params = [];
-$types = "";
 
 if (!empty($target_brgy)) {
     $whereClauses[] = "LOWER(TRIM(barangay)) = LOWER(?)";
     $params[] = $target_brgy;
-    $types .= "s";
 }
 
 if ($target_month > 0 && $target_month <= 12) {
-    $whereClauses[] = "MONTH(created_at) = ?";
+    $whereClauses[] = "EXTRACT(MONTH FROM created_at) = ?";
     $params[] = $target_month;
-    $types .= "i";
 }
 
 $whereSql = implode(" AND ", $whereClauses);
@@ -37,45 +34,44 @@ $sql = "
     SELECT 
         TRIM(barangay) AS barangay,
         TRIM(incident_type) AS incident_type,
-        MONTH(created_at) AS incident_month,
+        EXTRACT(MONTH FROM created_at)::int AS incident_month,
         COUNT(*) AS total_incidents,
         SUM(CASE WHEN LOWER(severity) = 'critical' THEN 1 ELSE 0 END) AS critical_count,
-        ROUND(AVG(latitude), 6) AS avg_lat,
-        ROUND(AVG(longitude), 6) AS avg_lng
+        ROUND(AVG(latitude)::numeric, 6) AS avg_lat,
+        ROUND(AVG(longitude)::numeric, 6) AS avg_lng
     FROM incidents
     WHERE {$whereSql}
-    GROUP BY TRIM(barangay), TRIM(incident_type), MONTH(created_at)
+    GROUP BY TRIM(barangay), TRIM(incident_type), EXTRACT(MONTH FROM created_at)
     ORDER BY incident_month ASC, total_incidents DESC
 ";
 
-$stmt = $conn->prepare($sql);
+try {
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
 
-if (!empty($params)) {
-    $stmt->bind_param($types, ...$params);
+    $trends = [];
+    while ($row = $stmt->fetch()) {
+        $trends[] = [
+            'barangay'        => $row['barangay'],
+            'incident_type'   => $row['incident_type'],
+            'month'           => (int)$row['incident_month'],
+            'total_incidents' => (int)$row['total_incidents'],
+            'critical_count'  => (int)$row['critical_count'],
+            'coordinates'     => [
+                'lat' => (float)$row['avg_lat'],
+                'lng' => (float)$row['avg_lng']
+            ]
+        ];
+    }
+
+    echo json_encode([
+        'success' => true,
+        'total_clusters' => count($trends),
+        'data' => $trends
+    ], JSON_PRETTY_PRINT);
+} catch (PDOException $e) {
+    echo json_encode([
+        'success' => false,
+        'message' => 'Database error: ' . $e->getMessage()
+    ], JSON_PRETTY_PRINT);
 }
-
-$stmt->execute();
-$result = $stmt->get_result();
-
-$trends = [];
-while ($row = $result->fetch_assoc()) {
-    $trends[] = [
-        'barangay'        => $row['barangay'],
-        'incident_type'   => $row['incident_type'],
-        'month'           => (int)$row['incident_month'],
-        'total_incidents' => (int)$row['total_incidents'],
-        'critical_count'  => (int)$row['critical_count'],
-        'coordinates'     => [
-            'lat' => (float)$row['avg_lat'],
-            'lng' => (float)$row['avg_lng']
-        ]
-    ];
-}
-
-$stmt->close();
-
-echo json_encode([
-    'success' => true,
-    'total_clusters' => count($trends),
-    'data' => $trends
-], JSON_PRETTY_PRINT);

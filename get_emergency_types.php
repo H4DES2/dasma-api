@@ -7,30 +7,27 @@ require_once 'config.php';
 // Hazard rows with ids and base severity (empty if the triage migration has not been run yet).
 $itemsByType = [];
 try {
-    $ir = $conn->query(
+    $ir = $pdo->query(
         "SELECT id, type_id, name, base_level
            FROM emergency_incidents
           WHERE status = 'active'
           ORDER BY type_id, sort_order, id"
     );
-    if ($ir) {
-        while ($row = $ir->fetch_assoc()) {
-            $itemsByType[(int)$row['type_id']][] = [
-                'id'         => (int)$row['id'],
-                'name'       => $row['name'],
-                'base_level' => (int)$row['base_level'],
-            ];
-        }
+    while ($row = $ir->fetch()) {
+        $itemsByType[(int)$row['type_id']][] = [
+            'id'         => (int)$row['id'],
+            'name'       => $row['name'],
+            'base_level' => (int)$row['base_level'],
+        ];
     }
 } catch (Throwable $e) {
     $itemsByType = [];
 }
 
 $types = [];
-$res = $conn->query("SELECT id, name, icon, incidents FROM emergency_types WHERE status = 'active' ORDER BY name ASC");
-
-if ($res) {
-    while ($row = $res->fetch_assoc()) {
+try {
+    $res = $pdo->query("SELECT id, name, icon, incidents FROM emergency_types WHERE status = 'active' ORDER BY name ASC");
+    while ($row = $res->fetch()) {
         $incList = [];
         if (!empty($row['incidents'])) {
             $incList = array_values(array_filter(array_map('trim', explode(',', $row['incidents']))));
@@ -45,7 +42,9 @@ if ($res) {
             'incident_items' => $itemsByType[(int)$row['id']] ?? []
         ];
     }
+} catch (PDOException $e) {
+    echo json_encode(['success' => false, 'message' => $e->getMessage(), 'data' => []]);
+    exit();
 }
 
 echo json_encode(['success' => true, 'data' => $types]);
-$conn->close();

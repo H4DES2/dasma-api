@@ -12,14 +12,23 @@ require_once __DIR__ . '/config.php';
 header("Content-Type: application/json; charset=UTF-8");
 
 // Separate table for mobile app rate limiting (leaves web portal's login_attempts alone)
-$conn->query("CREATE TABLE IF NOT EXISTS app_login_rate_limits (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    ip_address VARCHAR(45) NOT NULL,
-    username VARCHAR(100) NOT NULL,
-    attempt_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_ip_time (ip_address, attempt_time),
-    INDEX idx_user_time (username, attempt_time)
-)");
+try {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS app_login_rate_limits (
+        id SERIAL PRIMARY KEY,
+        ip_address VARCHAR(45) NOT NULL,
+        username VARCHAR(100) NOT NULL,
+        attempt_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_ip_time ON app_login_rate_limits (ip_address, attempt_time)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_user_time ON app_login_rate_limits (username, attempt_time)");
+} catch (PDOException $e) {
+    echo json_encode([
+        "status" => "error",
+        "success" => false,
+        "message" => "Database error: " . $e->getMessage()
+    ]);
+    exit();
+}
 
 $inputData = $_POST;
 if (empty($inputData)) {
@@ -49,98 +58,94 @@ $ip_address = $_SERVER['HTTP_CF_CONNECTING_IP']
     ?? '0.0.0.0';
 $ip_address = trim(explode(',', $ip_address)[0]);
 
-// 1. Check Rate Limit (5 failed attempts per 15 minutes)
-$rate_stmt = $conn->prepare("
-    SELECT COUNT(*) as failed_attempts 
-    FROM app_login_rate_limits 
-    WHERE (ip_address = ? OR username = ?) 
-      AND attempt_time >= (NOW() - INTERVAL 15 MINUTE)
-");
-$rate_stmt->bind_param("ss", $ip_address, $username);
-$rate_stmt->execute();
-$rate_res = $rate_stmt->get_result()->fetch_assoc();
-$rate_stmt->close();
-
-if (($rate_res['failed_attempts'] ?? 0) >= 5) {
-    http_response_code(429);
-    echo json_encode([
-        "status" => "error",
-        "success" => false,
-        "message" => "Too many failed login attempts. Please wait 15 minutes before trying again."
-    ]);
-    exit();
-}
-
-function record_app_failed_attempt($conn, $ip, $user) {
-    $stmt = $conn->prepare("INSERT INTO app_login_rate_limits (ip_address, username) VALUES (?, ?)");
-    if ($stmt) {
-        $stmt->bind_param("ss", $ip, $user);
-        $stmt->execute();
-        $stmt->close();
+function record_app_failed_attempt(PDO $pdo, $ip, $user) {
+    try {
+        $stmt = $pdo->prepare("INSERT INTO app_login_rate_limits (ip_address, username) VALUES (?, ?)");
+        $stmt->execute([$ip, $user]);
+    } catch (PDOException $e) {
+        // Ignore rate-limit logging errors
     }
 }
 
-$stmt = $conn->prepare("SELECT id, username, password, first_name, last_name, role FROM users WHERE username = ? OR email = ? LIMIT 1");
-$stmt->bind_param("ss", $username, $username);
-$stmt->execute();
-$result = $stmt->get_result();
+try {
+    // 1. Check Rate Limit (5 failed attempts per 15 minutes)
+    $rate_stmt = $pdo->prepare("
+        SELECT COUNT(*) as failed_attempts 
+        FROM app_login_rate_limits 
+        WHERE (ip_address = ? OR LOWER(username) = LOWER(?)) 
+          AND attempt_time >= (NOW() - INTERVAL '15 MINUTE')
+    ");
+    $rate_stmt->execute([$ip_address, $username]);
+    $rate_res = $rate_stmt->fetch();
 
-if ($result && $result->num_rows > 0) {
-    $user = $result->fetch_assoc();
-
-    if (password_verify($password, $user['password'])) {
-        // Clear failed attempts on success
-        $clear_stmt = $conn->prepare("DELETE FROM app_login_rate_limits WHERE ip_address = ? OR username = ?");
-        if ($clear_stmt) {
-            $clear_stmt->bind_param("ss", $ip_address, $username);
-            $clear_stmt->execute();
-            $clear_stmt->close();
-        }
-
-        $rawRole = strtolower(trim($user['role'] ?? ''));
-        $cleanRole = 'citizen';
-        if (strpos($rawRole, 'responder') !== false) {
-            $cleanRole = 'responder';
-        } elseif (strpos($rawRole, 'superadmin') !== false) {
-            $cleanRole = 'superadmin';
-        } elseif (strpos($rawRole, 'admin') !== false) {
-            $cleanRole = 'admin';
-        }
-
+    if (($rate_res['failed_attempts'] ?? 0) >= 5) {
+        http_response_code(429);
         echo json_encode([
-            "status" => "success",
-            "success" => true,
-            "message" => "Login successful!",
-            "role" => $cleanRole,
-            "id" => (string)$user['id'],
-            "username" => $user['username'],
-            "fname" => $user['first_name'] ?? '',
-            "lname" => $user['last_name'] ?? '',
-            "user" => [
+            "status" => "error",
+            "success" => false,
+            "message" => "Too many failed login attempts. Please wait 15 minutes before trying again."
+        ]);
+        exit();
+    }
+
+    $stmt = $pdo->prepare("SELECT id, username, password, first_name, last_name, role FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1");
+    $stmt->execute([$username, $username]);
+    $user = $stmt->fetch();
+
+    if ($user) {
+        if (password_verify($password, $user['password'])) {
+            // Clear failed attempts on success
+            $clear_stmt = $pdo->prepare("DELETE FROM app_login_rate_limits WHERE ip_address = ? OR LOWER(username) = LOWER(?)");
+            $clear_stmt->execute([$ip_address, $username]);
+
+            $rawRole = strtolower(trim($user['role'] ?? ''));
+            $cleanRole = 'citizen';
+            if (strpos($rawRole, 'responder') !== false) {
+                $cleanRole = 'responder';
+            } elseif (strpos($rawRole, 'superadmin') !== false) {
+                $cleanRole = 'superadmin';
+            } elseif (strpos($rawRole, 'admin') !== false) {
+                $cleanRole = 'admin';
+            }
+
+            echo json_encode([
+                "status" => "success",
+                "success" => true,
+                "message" => "Login successful!",
+                "role" => $cleanRole,
                 "id" => (string)$user['id'],
                 "username" => $user['username'],
                 "fname" => $user['first_name'] ?? '',
                 "lname" => $user['last_name'] ?? '',
-                "role" => $cleanRole,
-                "is_verified" => 1
-            ]
-        ]);
+                "user" => [
+                    "id" => (string)$user['id'],
+                    "username" => $user['username'],
+                    "fname" => $user['first_name'] ?? '',
+                    "lname" => $user['last_name'] ?? '',
+                    "role" => $cleanRole,
+                    "is_verified" => 1
+                ]
+            ]);
+        } else {
+            record_app_failed_attempt($pdo, $ip_address, $username);
+            echo json_encode([
+                "status" => "error",
+                "success" => false,
+                "message" => "Invalid password"
+            ]);
+        }
     } else {
-        record_app_failed_attempt($conn, $ip_address, $username);
+        record_app_failed_attempt($pdo, $ip_address, $username);
         echo json_encode([
             "status" => "error",
             "success" => false,
-            "message" => "Invalid password"
+            "message" => "User not found"
         ]);
     }
-} else {
-    record_app_failed_attempt($conn, $ip_address, $username);
+} catch (PDOException $e) {
     echo json_encode([
         "status" => "error",
         "success" => false,
-        "message" => "User not found"
+        "message" => "Database error: " . $e->getMessage()
     ]);
 }
-
-$stmt->close();
-$conn->close();

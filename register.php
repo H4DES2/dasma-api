@@ -25,36 +25,25 @@ if (empty($username) || empty($email) || empty($raw_pass) || empty($fname) || em
 
 $password = password_hash($raw_pass, PASSWORD_DEFAULT);
 
-$conn->begin_transaction();
+$pdo->beginTransaction();
 
 try {
     // 1. Insert into 'users' table
-    $stmt_user = $conn->prepare("INSERT INTO users (username, email, password, first_name, last_name, role) VALUES (?, ?, ?, ?, ?, 'user')");
-    $stmt_user->bind_param("sssss", $username, $email, $password, $fname, $lname);
-    
-    if (!$stmt_user->execute()) {
-        throw new Exception("User registration failed: " . $stmt_user->error);
-    }
-    
-    $last_id = $conn->insert_id;
-    $stmt_user->close();
+    $stmt_user = $pdo->prepare("INSERT INTO users (username, email, password, first_name, last_name, role) VALUES (?, ?, ?, ?, ?, 'user') RETURNING id");
+    $stmt_user->execute([$username, $email, $password, $fname, $lname]);
+    $last_id = $stmt_user->fetchColumn();
 
     // 2. Insert into 'client_profiles'
-    $stmt_profile = $conn->prepare("INSERT INTO client_profiles (user_id, first_name, last_name, barangay) VALUES (?, ?, ?, ?)");
-    $stmt_profile->bind_param("isss", $last_id, $fname, $lname, $barangay);
-    
-    if (!$stmt_profile->execute()) {
-        throw new Exception("Profile creation failed: " . $stmt_profile->error);
-    }
-    $stmt_profile->close();
+    $stmt_profile = $pdo->prepare("INSERT INTO client_profiles (user_id, first_name, last_name, barangay) VALUES (?, ?, ?, ?)");
+    $stmt_profile->execute([$last_id, $fname, $lname, $barangay]);
 
-    $conn->commit();
+    $pdo->commit();
     echo json_encode(["status" => "success", "message" => "Account created successfully!"]);
 
 } catch (Exception $e) {
-    $conn->rollback();
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     echo json_encode(["status" => "error", "message" => $e->getMessage()]);
 }
-
-$conn->close();
 ?>

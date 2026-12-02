@@ -15,31 +15,29 @@ require_once 'config.php';
 $user_id = isset($_GET['user_id']) ? (int)$_GET['user_id'] : 0;
 
 if ($user_id > 0) {
-    $sql = "SELECT id, incident_type, barangay, severity, status, image_path, created_at, admin_remarks 
-            FROM incidents 
-            WHERE reported_by = ? 
-            ORDER BY created_at DESC";
-            
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param("i", $user_id);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    
-    $history = [];
-    if ($result && $result->num_rows > 0) {
-        while ($row = $result->fetch_assoc()) {
+    try {
+        $sql = "SELECT id, incident_type, barangay, severity, status, image_path, created_at, admin_remarks 
+                FROM incidents 
+                WHERE reported_by = ? 
+                ORDER BY created_at DESC";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([$user_id]);
+
+        $history = [];
+        while ($row = $stmt->fetch()) {
             $row['created_at'] = date('M d, Y - h:i A', strtotime($row['created_at']));
             $row['image_path'] = $row['image_path'] ?? '';
             $history[] = $row;
         }
+
+        echo json_encode(['success' => true, 'history' => $history]);
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Database error: ' . $e->getMessage()]);
     }
-    
-    echo json_encode(['success' => true, 'history' => $history]);
-    $stmt->close();
 } else {
     echo json_encode(['success' => false, 'message' => 'Invalid user ID']);
 }
 
-$conn->close();
 exit();
 ?>

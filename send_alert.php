@@ -20,32 +20,20 @@ $barangay      = $_POST['barangay'] ?? 'Unknown';
 $sql = "INSERT INTO incidents (reported_by, incident_type, latitude, longitude, status, barangay) 
         VALUES (?, ?, ?, ?, 'active', ?)";
 
-$stmt = $conn->prepare($sql);
+try {
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$reported_by, $incident_type, $latitude, $longitude, $barangay]);
 
-if ($stmt) {
-    $stmt->bind_param("isdds", $reported_by, $incident_type, $latitude, $longitude, $barangay);
-    
-    if ($stmt->execute()) {
-        echo json_encode([
-            "status" => "success", 
-            "success" => true, 
-            "message" => "SOS Sent! Help is coming."
-        ]);
-    } else {
-        echo json_encode([
-            "status" => "error", 
-            "success" => false, 
-            "message" => "Database Error: " . $stmt->error
-        ]);
-    }
-    $stmt->close();
-} else {
+    echo json_encode([
+        "status" => "success", 
+        "success" => true, 
+        "message" => "SOS Sent! Help is coming."
+    ]);
+} catch (PDOException $e) {
     echo json_encode([
         "status" => "error", 
         "success" => false, 
-        "message" => "Query prepare failed: " . $conn->error
+        "message" => "Database Error: " . $e->getMessage()
     ]);
 }
-
-$conn->close();
 ?>

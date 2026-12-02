@@ -20,23 +20,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit();
     }
 
-    $sql = "UPDATE users SET status = 'Active' WHERE email = ? AND otp_code = ? AND status = 'Pending'";
-    $stmt = $conn->prepare($sql);
-    
-    if ($stmt) {
-        $stmt->bind_param("ss", $email, $otp);
-        $stmt->execute();
+    try {
+        $sql = "UPDATE users SET status = 'Active' WHERE LOWER(email) = LOWER(?) AND otp_code = ? AND status = 'Pending'";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([$email, $otp]);
 
-        if ($stmt->affected_rows > 0) {
+        if ($stmt->rowCount() > 0) {
             echo json_encode(["status" => "success", "message" => "Account activated!"]);
         } else {
             echo json_encode(["status" => "error", "message" => "Invalid code or account already active."]);
         }
-        $stmt->close();
-    } else {
-        echo json_encode(["status" => "error", "message" => "Query failed: " . $conn->error]);
+    } catch (PDOException $e) {
+        echo json_encode(["status" => "error", "message" => "Query failed: " . $e->getMessage()]);
     }
 }
-
-$conn->close();
 ?>

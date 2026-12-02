@@ -105,95 +105,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $otp_code = (string)rand(100000, 999999);
     $fullName = trim("$fname $lname");
 
-    // Check if account already exists
-    $chk = $conn->prepare("SELECT id, status FROM users WHERE username = ? OR email = ? LIMIT 1");
-    if (!$chk) {
-        echo json_encode(["status" => "error", "success" => false, "message" => "Query prepare failed: " . $conn->error]);
-        exit();
-    }
+    try {
+        // Check if account already exists
+        $chk = $pdo->prepare("SELECT id, status FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1");
+        $chk->execute([$username, $email]);
+        $existing = $chk->fetch();
 
-    $chk->bind_param("ss", $username, $email);
-    $chk->execute();
-    $existing = $chk->get_result()->fetch_assoc();
-    $chk->close();
+        if ($existing) {
+            if (strcasecmp($existing['status'], 'Pending') === 0) {
+                $user_id = (int)$existing['id'];
 
-    if ($existing) {
-        if (strcasecmp($existing['status'], 'Pending') === 0) {
-            $user_id = (int)$existing['id'];
+                $upd = $pdo->prepare("UPDATE users SET first_name=?, last_name=?, username=?, email=?, password=?, otp_code=?, barangay=? WHERE id=?");
+                $upd->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay, $user_id]);
 
-            $upd = $conn->prepare("UPDATE users SET first_name=?, last_name=?, username=?, email=?, password=?, otp_code=?, barangay=? WHERE id=?");
-            $upd->bind_param("sssssssi", $fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay, $user_id);
-            $upd->execute();
-            $upd->close();
+                $p_chk = $pdo->prepare("SELECT id FROM user_profiles WHERE user_id = ? LIMIT 1");
+                $p_chk->execute([$user_id]);
+                if ($p_chk->fetch()) {
+                    $p_stmt = $pdo->prepare("UPDATE user_profiles SET phone_number = ? WHERE user_id = ?");
+                    $p_stmt->execute([$mobile, $user_id]);
+                } else {
+                    $p_stmt = $pdo->prepare("INSERT INTO user_profiles (user_id, phone_number) VALUES (?, ?)");
+                    $p_stmt->execute([$user_id, $mobile]);
+                }
 
-            $p_stmt = $conn->prepare("INSERT INTO user_profiles (user_id, phone_number) VALUES (?, ?) ON DUPLICATE KEY UPDATE phone_number = VALUES(phone_number)");
-            if ($p_stmt) {
-                $p_stmt->bind_param("is", $user_id, $mobile);
-                $p_stmt->execute();
-                $p_stmt->close();
+                $emailSent = sendBrevoOtpEmail($email, $fullName, $otp_code);
+
+                // Always return success = true so Flutter opens the OTP verification modal
+                echo json_encode([
+                    "status"  => "success",
+                    "success" => true,
+                    "message" => $emailSent 
+                        ? "Pending account updated! Code sent to your email." 
+                        : "Account updated! Email dispatch may be delayed; you can tap Resend Code.",
+                    "otp"     => $otp_code
+                ]);
+                exit();
+            } else {
+                echo json_encode([
+                    "status"  => "error", 
+                    "success" => false, 
+                    "message" => "Username or Email already taken."
+                ]);
+                exit();
             }
-
-            $emailSent = sendBrevoOtpEmail($email, $fullName, $otp_code);
-
-            // Always return success = true so Flutter opens the OTP verification modal
-            echo json_encode([
-                "status"  => "success",
-                "success" => true,
-                "message" => $emailSent 
-                    ? "Pending account updated! Code sent to your email." 
-                    : "Account updated! Email dispatch may be delayed; you can tap Resend Code.",
-                "otp"     => $otp_code
-            ]);
-            exit();
-        } else {
-            echo json_encode([
-                "status"  => "error", 
-                "success" => false, 
-                "message" => "Username or Email already taken."
-            ]);
-            exit();
         }
-    }
 
-    // New registration
-    $sql = "INSERT INTO users (first_name, last_name, username, email, password, role, status, otp_code, barangay) 
-            VALUES (?, ?, ?, ?, ?, 'user', 'Pending', ?, ?)"; 
-            
-    $stmt = $conn->prepare($sql);
-    if ($stmt) {
-        $stmt->bind_param("sssssss", $fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay);
-        try {
-            $stmt->execute();
-            $new_user_id = $conn->insert_id;
-            
-            $profile_stmt = $conn->prepare("INSERT INTO user_profiles (user_id, phone_number) VALUES (?, ?)");
-            if ($profile_stmt) {
-                $profile_stmt->bind_param("is", $new_user_id, $mobile);
-                $profile_stmt->execute();
-                $profile_stmt->close();
-            }
-            
-            $emailSent = sendBrevoOtpEmail($email, $fullName, $otp_code);
+        // New registration
+        $sql = "INSERT INTO users (first_name, last_name, username, email, password, role, status, otp_code, barangay) 
+                VALUES (?, ?, ?, ?, ?, 'user', 'Pending', ?, ?) RETURNING id"; 
+                
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay]);
+        $new_user_id = $stmt->fetchColumn();
+        
+        $profile_stmt = $pdo->prepare("INSERT INTO user_profiles (user_id, phone_number) VALUES (?, ?)");
+        $profile_stmt->execute([$new_user_id, $mobile]);
+        
+        $emailSent = sendBrevoOtpEmail($email, $fullName, $otp_code);
 
-            // Always return success = true so Flutter triggers the modal
-            echo json_encode([
-                "status"  => "success", 
-                "success" => true, 
-                "message" => $emailSent 
-                    ? "Account created! Check email for OTP." 
-                    : "Account created! Verification email may take a moment to arrive.",
-                "otp"     => $otp_code
-            ]);
-        } catch (mysqli_sql_exception $e) {
-            echo json_encode(["status" => "error", "success" => false, "message" => "DB Error: " . $e->getMessage()]);
-        }
-        $stmt->close();
-    } else {
-        echo json_encode(["status" => "error", "success" => false, "message" => "Query prepare failed: " . $conn->error]);
+        // Always return success = true so Flutter triggers the modal
+        echo json_encode([
+            "status"  => "success", 
+            "success" => true, 
+            "message" => $emailSent 
+                ? "Account created! Check email for OTP." 
+                : "Account created! Verification email may take a moment to arrive.",
+            "otp"     => $otp_code
+        ]);
+    } catch (PDOException $e) {
+        echo json_encode(["status" => "error", "success" => false, "message" => "DB Error: " . $e->getMessage()]);
     }
 } else {
     echo json_encode(["status" => "error", "success" => false, "message" => "Invalid request method."]);
 }
-
-$conn->close();
 ?>

@@ -32,13 +32,9 @@ if (!$responder_id) {
 
 try {
     $user_sql = "SELECT department FROM users WHERE id = ?";
-    $stmt1 = $conn->prepare($user_sql);
-    if (!$stmt1) throw new Exception("Database prepare failed: " . $conn->error);
-    
-    $stmt1->bind_param("i", $responder_id);
-    $stmt1->execute();
-    $user_data = $stmt1->get_result()->fetch_assoc();
-    $stmt1->close();
+    $stmt1 = $pdo->prepare($user_sql);
+    $stmt1->execute([(int)$responder_id]);
+    $user_data = $stmt1->fetch();
     
     if (!$user_data) {
         throw new Exception("Responder account not found.");
@@ -53,33 +49,27 @@ try {
 
     $sql = "SELECT 
                 i.*, i.backup_requested, 
-                u.first_name as reporter_fname, 
-                u.last_name as reporter_lname,
-                (SELECT phone_number FROM user_profiles WHERE user_id = u.id LIMIT 1) as reporter_phone,
-                (SELECT log_message FROM incident_logs WHERE incident_id = i.id ORDER BY created_at ASC LIMIT 1) as latest_log
+                u.first_name AS reporter_fname, 
+                u.last_name AS reporter_lname,
+                (SELECT phone_number FROM user_profiles WHERE user_id = u.id LIMIT 1) AS reporter_phone,
+                (SELECT log_message FROM incident_logs WHERE incident_id = i.id ORDER BY created_at ASC LIMIT 1) AS latest_log
             FROM incidents i 
             LEFT JOIN users u ON i.reported_by = u.id 
-            WHERE i.assigned_to LIKE CONCAT('%', ?, '%') 
+            WHERE i.assigned_to ILIKE ? 
             AND i.status IN ('active', 'dispatched', 'on-scene')
             ORDER BY i.created_at DESC";
 
-    $stmt2 = $conn->prepare($sql);
-    if (!$stmt2) throw new Exception("Database prepare failed: " . $conn->error);
-    
-    $stmt2->bind_param("s", $my_team);
-    $stmt2->execute();
-    $result = $stmt2->get_result();
+    $stmt2 = $pdo->prepare($sql);
+    $stmt2->execute(['%' . $my_team . '%']);
 
     $jobs = [];
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https" : "http";
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 
-    while($row = $result->fetch_assoc()) {
+    while ($row = $stmt2->fetch()) {
         $row['image_url'] = !empty($row['image_path']) ? $scheme . '://' . $host . '/' . ltrim($row['image_path'], '/') : null;
         $jobs[] = $row;
     }
-
-    $stmt2->close();
 
     $json_output = json_encode([
         "success" => true,
@@ -88,16 +78,12 @@ try {
     ], JSON_INVALID_UTF8_SUBSTITUTE);
 
     if ($json_output === false) {
-         throw new Exception("JSON Encoding Failed: " . json_last_error_msg());
+        throw new Exception("JSON Encoding Failed: " . json_last_error_msg());
     }
     
     echo $json_output;
 
 } catch (Throwable $e) {
     echo json_encode(["success" => false, "jobs" => [], "message" => "Server Error: " . $e->getMessage()]);
-}
-
-if (isset($conn)) {
-    $conn->close();
 }
 ?>
