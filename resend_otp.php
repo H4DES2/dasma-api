@@ -8,33 +8,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
-require_once __DIR__ . '/vendor/autoload.php';
-require_once 'config.php';
 
-// Locate vendor autoloader across standard web paths and Docker roots
-$autoload_paths = [
-    __DIR__ . '/vendor/autoload.php',
-    __DIR__ . '/../vendor/autoload.php',
-    __DIR__ . '/../../vendor/autoload.php',
-    $_SERVER['DOCUMENT_ROOT'] . '/vendor/autoload.php',
-    '/var/www/html/vendor/autoload.php'
-];
+require_once __DIR__ . '/config.php';
 
-foreach ($autoload_paths as $path) {
-    if (file_exists($path)) {
-        require_once $path;
-        break;
+function sendBrevoResendOtpEmail($recipientEmail, $recipientName, $otpCode) {
+    $apiKey = getenv('BREVO_API_KEY') ?: ($_ENV['BREVO_API_KEY'] ?? '');
+
+    if (empty($apiKey)) {
+        $envPath = __DIR__ . '/.env';
+        if (file_exists($envPath)) {
+            $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            foreach ($lines as $line) {
+                $line = trim($line);
+                if (empty($line) || str_starts_with($line, '#')) continue;
+                if (str_contains($line, '=')) {
+                    [$k, $v] = explode('=', $line, 2);
+                    if (trim($k) === 'BREVO_API_KEY') {
+                        $apiKey = trim($v, " \t\n\r\0\x0B\"'");
+                        break;
+                    }
+                }
+            }
+        }
     }
-}
 
-use PHPMailer\PHPMailer\PHPMailer;
-use PHPMailer\PHPMailer\Exception;
+    $senderEmail = 'jacobbataclanortega@gmail.com';
+
+    $payload = [
+        'sender'      => ['name' => 'Dasma Alert', 'email' => $senderEmail],
+        'to'          => [['email' => $recipientEmail, 'name' => $recipientName]],
+        'subject'     => 'Dasma Alert - Resent Verification Code',
+        'htmlContent' => '
+            <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
+                <h2 style="color: #d32f2f;">Dasma Alert Verification</h2>
+                <p>Hello ' . htmlspecialchars($recipientName) . ',</p>
+                <p>Your new one-time verification code is:</p>
+                <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #d32f2f; margin: 16px 0;">' . $otpCode . '</div>
+                <p>This code will expire in <strong>5 minutes</strong>. Do not share it with anyone.</p>
+            </div>'
+    ];
+
+    $ch = curl_init('https://api.brevo.com/v3/smtp/email');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'api-key: ' . trim($apiKey),
+        'Content-Type: application/json',
+        'Accept: application/json'
+    ]);
+
+    curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    return ($httpCode === 201 || $httpCode === 200);
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
 
     if (empty($email)) {
-        echo json_encode(["status" => "error", "message" => "Email is required."]);
+        echo json_encode(["status" => "error", "success" => false, "message" => "Email is required."]);
         exit();
     }
 
@@ -44,51 +82,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $user = $stmt->fetch();
 
         if (!$user) {
-            echo json_encode(["status" => "error", "message" => "Account not found."]);
+            echo json_encode(["status" => "error", "success" => false, "message" => "Account not found."]);
             exit();
         }
 
-        if ($user['status'] === 'Active') {
-            echo json_encode(["status" => "error", "message" => "Account is already verified. Please sign in."]);
+        if (strcasecmp($user['status'], 'Active') === 0) {
+            echo json_encode(["status" => "error", "success" => false, "message" => "Account is already verified. Please sign in."]);
             exit();
         }
 
         $new_otp = (string)rand(100000, 999999);
         $up_stmt = $pdo->prepare("UPDATE users SET otp_code = ? WHERE id = ?");
         $up_stmt->execute([$new_otp, $user['id']]);
-    } catch (\PDOException $e) {
-        echo json_encode(["status" => "error", "message" => "Database error: " . $e->getMessage()]);
-        exit();
-    }
 
-    if (class_exists('PHPMailer\PHPMailer\PHPMailer')) {
-        $mail = new PHPMailer(true);
-        try {
-            $mail->isSMTP();
-            $mail->Host       = defined('SMTP_HOST') ? SMTP_HOST : 'smtp.gmail.com';
-            $mail->SMTPAuth   = true;
-            $mail->Username   = defined('SMTP_USER') ? SMTP_USER : '';
-            $mail->Password   = defined('SMTP_PASS') ? SMTP_PASS : '';
-            // Use SMTPS on 465 to bypass Render port 587 blocks
-            $mail->SMTPSecure = PHPMailer::ENCRYPTION_SMTPS;
-            $mail->Port       = 465;
+        $emailSent = sendBrevoResendOtpEmail($email, $user['first_name'] ?? 'User', $new_otp);
 
-            $mail->setFrom(defined('FROM_EMAIL') ? FROM_EMAIL : SMTP_USER, defined('FROM_NAME') ? FROM_NAME : 'DasmaAlert');
-            $mail->addAddress($email, $user['first_name']);
-
-            $mail->isHTML(true);
-            $mail->Subject = 'DASMA ALERT - Resent Verification Code';
-            $mail->Body    = "Hello <b>" . htmlspecialchars($user['first_name']) . "</b>,<br><br>Your new verification code is: <h2 style='color:#D32F2F;'>$new_otp</h2><br><br>This code expires shortly. Do not share this code.";
-            $mail->AltBody = "Your new code is: $new_otp";
-
-            $mail->send();
-            echo json_encode(["status" => "success", "message" => "A new verification code has been sent to your email."]);
-        } catch (\Exception $e) {
-            echo json_encode(["status" => "error", "message" => "Email sending failed: " . $mail->ErrorInfo]);
+        if ($emailSent) {
+            echo json_encode([
+                "status" => "success",
+                "success" => true,
+                "message" => "A new verification code has been sent to your email."
+            ]);
+        } else {
+            echo json_encode([
+                "status" => "error",
+                "success" => false,
+                "message" => "Email dispatch failed. Please try again in a moment."
+            ]);
         }
-    } else {
-        echo json_encode(["status" => "error", "message" => "Mailer library unavailable."]);
+    } catch (PDOException $e) {
+        echo json_encode(["status" => "error", "success" => false, "message" => "Database error: " . $e->getMessage()]);
     }
 } else {
-    echo json_encode(["status" => "error", "message" => "Invalid request method."]);
+    echo json_encode(["status" => "error", "success" => false, "message" => "Invalid request method."]);
 }
