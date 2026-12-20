@@ -151,6 +151,14 @@ try {
         $stmt_o->execute([$is_online, $user_id]);
     }
 
+    // 3e. Link Fingerprint Biometric Token
+    if (isset($_POST['biometric_token'])) {
+        $bio_token = trim($_POST['biometric_token']);
+        $bio_val = $bio_token !== '' ? $bio_token : null;
+        $stmt_bio = $pdo->prepare("UPDATE users SET biometric_token = ? WHERE id = ?");
+        $stmt_bio->execute([$bio_val, $user_id]);
+    }
+
     // 3d. Update Theme and Font Preferences
     $theme     = $_POST['theme'] ?? null;
     $font_size = $_POST['font_size'] ?? null;
