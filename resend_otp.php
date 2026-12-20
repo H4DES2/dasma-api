@@ -66,7 +66,9 @@ function sendBrevoResendOtpEmail(string $toEmail, string $toName, string $otpCod
     }
     if ($status < 200 || $status >= 300) {
         error_log("resend_otp: Brevo returned HTTP $status: $response");
-        return [false, 'The email service rejected the request. Please try again later.'];
+        $decoded = json_decode((string)$response, true);
+        $detail = is_array($decoded) ? ($decoded['message'] ?? $decoded['code'] ?? '') : '';
+        return [false, "Email service rejected ($status)" . ($detail !== '' ? ": $detail" : '.')];
     }
     return [true, ''];
 }
