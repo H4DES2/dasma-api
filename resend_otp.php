@@ -11,61 +11,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/config.php';
 
-function sendBrevoResendOtpEmail($recipientEmail, $recipientName, $otpCode) {
-    $apiKey = getenv('BREVO_API_KEY') ?: ($_ENV['BREVO_API_KEY'] ?? '');
-
-    if (empty($apiKey)) {
-        $envPath = __DIR__ . '/.env';
-        if (file_exists($envPath)) {
-            $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-            foreach ($lines as $line) {
-                $line = trim($line);
-                if (empty($line) || str_starts_with($line, '#')) continue;
-                if (str_contains($line, '=')) {
-                    [$k, $v] = explode('=', $line, 2);
-                    if (trim($k) === 'BREVO_API_KEY') {
-                        $apiKey = trim($v, " \t\n\r\0\x0B\"'");
-                        break;
-                    }
-                }
-            }
-        }
+function sendBrevoResendOtpEmail(string $toEmail, string $toName, string $otpCode): array {
+    $apiKey = trim((string)(getenv('BREVO_API_KEY') ?: ($_ENV['BREVO_API_KEY'] ?? '')));
+    if ($apiKey === '') {
+        error_log('resend_otp: BREVO_API_KEY is not set');
+        return [false, 'Email service is not configured on the server.'];
     }
 
-    $senderEmail = 'jacobbataclanortega@gmail.com';
+    $fromEmail = trim((string)(getenv('FROM_EMAIL') ?: ($_ENV['FROM_EMAIL'] ?? (defined('FROM_EMAIL') ? FROM_EMAIL : ''))));
+    $fromName  = trim((string)(getenv('FROM_NAME')  ?: ($_ENV['FROM_NAME']  ?? (defined('FROM_NAME') ? FROM_NAME : 'Dasma Alert'))));
+    if ($fromEmail === '') {
+        error_log('resend_otp: FROM_EMAIL is not set');
+        return [false, 'Email sender is not configured on the server.'];
+    }
 
-    $payload = [
-        'sender'      => ['name' => 'Dasma Alert', 'email' => $senderEmail],
-        'to'          => [['email' => $recipientEmail, 'name' => $recipientName]],
+    $html = '
+        <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
+            <h2 style="color: #d32f2f;">Dasma Alert Verification</h2>
+            <p>Hello ' . htmlspecialchars($toName) . ',</p>
+            <p>Your new one-time verification code is:</p>
+            <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #d32f2f; margin: 16px 0;">' . $otpCode . '</div>
+            <p>This code will expire in <strong>5 minutes</strong>. Do not share it with anyone.</p>
+        </div>';
+
+    $payload = json_encode([
+        'sender'      => ['name' => $fromName, 'email' => $fromEmail],
+        'to'          => [['email' => $toEmail, 'name' => $toName]],
         'subject'     => 'Dasma Alert - Resent Verification Code',
-        'htmlContent' => '
-            <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
-                <h2 style="color: #d32f2f;">Dasma Alert Verification</h2>
-                <p>Hello ' . htmlspecialchars($recipientName) . ',</p>
-                <p>Your new one-time verification code is:</p>
-                <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #d32f2f; margin: 16px 0;">' . $otpCode . '</div>
-                <p>This code will expire in <strong>5 minutes</strong>. Do not share it with anyone.</p>
-            </div>'
-    ];
-
-    $ch = curl_init('https://api.brevo.com/v3/smtp/email');
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
-    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'api-key: ' . trim($apiKey),
-        'Content-Type: application/json',
-        'Accept: application/json'
+        'htmlContent' => $html,
     ]);
 
-    curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $ch = curl_init('https://api.brevo.com/v3/smtp/email');
+    curl_setopt_array($ch, [
+        CURLOPT_POST           => true,
+        CURLOPT_HTTPHEADER     => [
+            'accept: application/json',
+            'content-type: application/json',
+            'api-key: ' . $apiKey,
+        ],
+        CURLOPT_POSTFIELDS     => $payload,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT        => 10,
+    ]);
+
+    $response = curl_exec($ch);
+    $status   = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr  = curl_error($ch);
     curl_close($ch);
 
-    return ($httpCode === 201 || $httpCode === 200);
+    if ($response === false) {
+        error_log('resend_otp: Brevo request failed: ' . $curlErr);
+        return [false, 'Could not reach the email service. Please try again.'];
+    }
+    if ($status < 200 || $status >= 300) {
+        error_log("resend_otp: Brevo returned HTTP $status: $response");
+        return [false, 'The email service rejected the request. Please try again later.'];
+    }
+    return [true, ''];
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -95,7 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $up_stmt = $pdo->prepare("UPDATE users SET otp_code = ? WHERE id = ?");
         $up_stmt->execute([$new_otp, $user['id']]);
 
-        $emailSent = sendBrevoResendOtpEmail($email, $user['first_name'] ?? 'User', $new_otp);
+        [$emailSent, $errMsg] = sendBrevoResendOtpEmail($email, $user['first_name'] ?? 'User', $new_otp);
 
         if ($emailSent) {
             echo json_encode([
@@ -107,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             echo json_encode([
                 "status" => "error",
                 "success" => false,
-                "message" => "Email dispatch failed. Please try again in a moment."
+                "message" => $errMsg
             ]);
         }
     } catch (PDOException $e) {
