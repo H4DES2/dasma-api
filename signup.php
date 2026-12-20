@@ -77,6 +77,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $mobile   = trim($_POST['mobile'] ?? ''); 
     $password = $_POST['password'] ?? '';
     $barangay = trim($_POST['barangay'] ?? '');
+    $biometric_token = trim($_POST['biometric_token'] ?? '');
+    $biometric_token = $biometric_token !== '' ? $biometric_token : null;
 
     if (strcasecmp($barangay, 'Burol Main') === 0) {
         $barangay = 'Burol';
@@ -106,6 +108,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $fullName = trim("$fname $lname");
 
     try {
+        $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS biometric_token VARCHAR(128) NULL");
+
         // Check if account already exists
         $chk = $pdo->prepare("SELECT id, status FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1");
         $chk->execute([$username, $email]);
@@ -115,8 +119,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (strcasecmp($existing['status'], 'Pending') === 0) {
                 $user_id = (int)$existing['id'];
 
-                $upd = $pdo->prepare("UPDATE users SET first_name=?, last_name=?, username=?, email=?, password=?, otp_code=?, barangay=? WHERE id=?");
-                $upd->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay, $user_id]);
+                $upd = $pdo->prepare("UPDATE users SET first_name=?, last_name=?, username=?, email=?, password=?, otp_code=?, barangay=?, biometric_token=COALESCE(?, biometric_token) WHERE id=?");
+                $upd->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay, $biometric_token, $user_id]);
 
                 $p_chk = $pdo->prepare("SELECT id FROM user_profiles WHERE user_id = ? LIMIT 1");
                 $p_chk->execute([$user_id]);
@@ -151,11 +155,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // New registration
-        $sql = "INSERT INTO users (first_name, last_name, username, email, password, role, status, otp_code, barangay) 
-                VALUES (?, ?, ?, ?, ?, 'user', 'Pending', ?, ?) RETURNING id"; 
+        $sql = "INSERT INTO users (first_name, last_name, username, email, password, role, status, otp_code, barangay, biometric_token) 
+                VALUES (?, ?, ?, ?, ?, 'user', 'Pending', ?, ?, ?) RETURNING id"; 
                 
         $stmt = $pdo->prepare($sql);
-        $stmt->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay]);
+        $stmt->execute([$fname, $lname, $username, $email, $hashed_password, $otp_code, $barangay, $biometric_token]);
         $new_user_id = $stmt->fetchColumn();
         
         $profile_stmt = $pdo->prepare("INSERT INTO user_profiles (user_id, phone_number) VALUES (?, ?)");
